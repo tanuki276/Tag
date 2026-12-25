@@ -1,5 +1,5 @@
 from enum import Enum, IntEnum
-from typing import Any, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -20,62 +20,78 @@ class Priority(IntEnum):
 
 
 class Element(BaseModel):
-    pos: Tuple[int, int]
+    pos: tuple[int, int]
     kind: str
-    properties: Dict[str, Any] = Field(default_factory=dict)
+    properties: dict[str, Any] = Field(default_factory=dict)
 
 
 class ActorStatus(BaseModel):
     a_id: str
-    pos: Tuple[int, int]
+    pos: tuple[int, int]
     is_oni: bool
     alive: bool = True
     escaped: bool = False
-    role: Optional[str] = None
-    job: Optional[str] = None
-    stamina: Optional[int] = None
+    role: str | None = None
+    job: str | None = None
+    stamina: int | None = None
+    team: str | None = None
+    frozen: bool = False
+    carrying: bool = False
+    shield: int = 0
+    score: int = 0
 
 
 class LocalView(BaseModel):
-    pos: Tuple[int, int]
-    actors: List[ActorStatus] = Field(default_factory=list)
-    elements: List[Element] = Field(default_factory=list)
-    memory: Dict[str, Any] = Field(default_factory=dict)
+    pos: tuple[int, int]
+    actors: list[ActorStatus] = Field(default_factory=list)
+    elements: list[Element] = Field(default_factory=list)
+    memory: dict[str, Any] = Field(default_factory=dict)
 
 
 class Intent(BaseModel):
-    target_pos: Tuple[int, int]
+    target_pos: tuple[int, int]
     priority: int = int(Priority.MOVE_DEFAULT)
     action_type: ActionType = ActionType.MOVE
-    metadata: Dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class Action(BaseModel):
-    target_pos: Optional[Tuple[int, int]]
-    status_update: Dict[str, Any] = Field(default_factory=dict)
+    target_pos: tuple[int, int] | None
+    status_update: dict[str, Any] = Field(default_factory=dict)
+    path: list[tuple[int, int]] = Field(default_factory=list)
+
+
+class Event(BaseModel):
+    kind: str
+    actor: str
+    pos: tuple[int, int]
+    target: str | None = None
 
 
 class StepResult(BaseModel):
     turn: int
-    intents: Dict[str, Intent]
-    actions: Dict[str, Action]
-    snapshot: Dict[str, Dict[str, Any]]
+    intents: dict[str, Intent]
+    actions: dict[str, Action]
+    snapshot: dict[str, dict[str, Any]]
     is_terminal: bool
     termination_reason: str = ""
+    winner: str = ""
+    events: list[Event] = Field(default_factory=list)
+    scores: dict[str, int] = Field(default_factory=dict)
 
 
 @runtime_checkable
 class IGrid(Protocol):
-    shape: Tuple[int, int]
+    shape: tuple[int, int]
 
-    def is_walkable(self, pos: Tuple[int, int]) -> bool: ...
-    def in_bounds(self, pos: Tuple[int, int]) -> bool: ...
+    def is_walkable(self, pos: tuple[int, int]) -> bool: ...
+    def in_bounds(self, pos: tuple[int, int]) -> bool: ...
 
 
 @runtime_checkable
 class IActor(Protocol):
     a_id: str
-    pos: Tuple[int, int]
+    pos: tuple[int, int]
     is_oni: bool
     alive: bool
     escaped: bool
@@ -83,6 +99,6 @@ class IActor(Protocol):
     def decide(self, view: LocalView) -> Intent: ...
     def get_public_status(self) -> ActorStatus: ...
     def commit_status(
-        self, target_pos: Optional[Tuple[int, int]], status_update: Dict[str, Any]
+        self, target_pos: tuple[int, int] | None, status_update: dict[str, Any]
     ) -> None: ...
     def tick(self) -> None: ...

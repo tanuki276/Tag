@@ -1,13 +1,19 @@
+from typing import Any
+
 import numpy as np
-from typing import List, Tuple, Dict, Any
+
 from pkg.schema.models import IActor
+
 
 class EffectCalculator:
     @staticmethod
-    def calculate_fear_debuff(human_pos: Tuple[int, int], onis: List[IActor], config: Dict[str, Any]) -> float:
-        fear_radius = config["human_adaptation"]["fear_radius"]
+    def calculate_fear_debuff(
+        human_pos: tuple[int, int], onis: list[IActor], config: dict[str, Any]
+    ) -> float:
+        settings = config.get("runners", config.get("human_adaptation", {}))
+        fear_radius = settings.get("fear_radius", 5)
         h_p = np.array(human_pos)
-        
+
         nearby_count = 0
         for o in onis:
             if o.pos is None:
@@ -20,5 +26,10 @@ class EffectCalculator:
         return max(0.5, 1.0 - (nearby_count * 0.2))
 
     @staticmethod
-    def is_intercepted(h_prev: Tuple[int, int], h_next: Tuple[int, int], o_prev: Tuple[int, int], o_next: Tuple[int, int]) -> bool:
+    def is_intercepted(
+        h_prev: tuple[int, int],
+        h_next: tuple[int, int],
+        o_prev: tuple[int, int],
+        o_next: tuple[int, int],
+    ) -> bool:
         return h_prev == o_next and h_next == o_prev

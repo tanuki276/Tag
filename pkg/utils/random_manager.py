@@ -1,8 +1,10 @@
 import random
+
 import numpy as np
 
+
 class RandomManager:
-    def __init__(self, seed: int = None):
+    def __init__(self, seed: int | None = None):
         self.seed = seed
         self.reset(seed)
 
@@ -13,10 +15,7 @@ class RandomManager:
             self.seed = seed
 
     def get_state(self):
-        return {
-            "random": random.getstate(),
-            "numpy": np.random.get_state()
-        }
+        return {"random": random.getstate(), "numpy": np.random.get_state()}
 
     def set_state(self, state):
         random.setstate(state["random"])

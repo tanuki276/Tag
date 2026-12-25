@@ -1,39 +1,40 @@
+# Defaults for the original key escape game. Other modes have their own presets.
 world:
-  grid_size: 25
-  max_turns: 400
-  wall_density: 0.2
-  seed: null
+  mode: escape
+  grid_size: 15
+  max_turns: 95
+  wall_density: 0.23
+  seed: 42
 
 game_rules:
-  num_keys_needed: 5
-  total_keys_spawned: 16
-  fake_key_ratio: 0.5
+  num_keys_needed: 4
+  total_keys_spawned: 10
+  fake_key_ratio: 0.4
   identify_time: 3
   escape_enabled: true
+  hide_turns: 10
+  find_range: 3
+  flag_target: 2
 
 entities:
   human:
-    count: 8
+    count: 5
     oracle_count: 1
     vision_range: 6
-    initial_dolls: 1
-    doll_relief_turns: 6
-    base_mp: 60
+    initial_dolls: 0
+    doll_relief_turns: 4
     move_priority: 20
   oracle:
-    vision_range: 10
-    initial_mp: 500
-    max_mp: 1500
-    mp_recover: 25
+    vision_range: 7
+    initial_mp: 450
+    max_mp: 900
+    mp_recover: 14
   oni:
-    count: 3
-    vision_range: 11
-    base_speed: 1
-    dash_chance: 0.85
+    count: 2
+    vision_range: 7
     move_priority: 50
 
 items:
-  dolls_spawned: 3
-  mp_potions_spawned: 3
-
-balance_mode: "DRUG_ADJUSTED"
+  dolls_spawned: 2
+  mp_potions_spawned: 1
+  stars_spawned: 19

@@ -1,86 +1,86 @@
-from pkg.engine.pathfinder import Pathfinder
-from pkg.schema.models import LocalView
+"""Only pass public goals, line-of-sight observations and bounded memory to agents."""
+
+from pkg.engine.pathfinder import manhattan
+from pkg.engine.playground import signal
+from pkg.schema.models import Element, LocalView
 
 
 class InformationMediator:
-    def __init__(self, config):
+    def __init__(self, config, learning=None):
         self.config = config
+        self.learning = learning or {}
 
     def get_local_views(self, state):
-        active = [a for a in state.actor_data.values() if a.alive and not a.escaped]
-        views = {actor.a_id: self._build_view(actor, state, active) for actor in active}
-        self._share_oni_sightings(views, state)
-        return views
+        active = [a for a in state.actor_data.values() if a.active]
+        views = {}
+        reports = {}
+        for actor in active:
+            blind = actor.is_oni and (
+                state.hiding
+                or (
+                    state.mode == "red_light"
+                    and signal(state.config["world"]["seed"], state.turn) != "watch"
+                )
+            )
+            vision = actor.vision_range
 
-    def _build_view(self, actor, state, active):
-        vision = getattr(actor, "vision_range", 5)
-        if not actor.is_oni and getattr(actor, "stamina", 100) < 10:
-            vision = max(1, vision // 2)
+            def visible(pos, blind=blind, actor=actor, vision=vision):
+                return (
+                    not blind
+                    and manhattan(actor.pos, pos) <= vision
+                    and state.nav.has_los(actor.pos, pos)
+                )
 
-        oracle = getattr(actor, "job", None) == "ORACLE"
-        visible_actors = []
-        for other in active:
-            if other.a_id == actor.a_id:
-                continue
-            if self._is_visible(actor.pos, other.pos, vision, state.grid, ignore_walls=oracle):
+            others = []
+            for other in active:
+                if other == actor or not visible(other.pos):
+                    continue
                 status = other.get_public_status()
-                visible_actors.append(status)
-                actor.memory.update_seen_actor(other.a_id, status, state.turn)
-                if actor.is_oni and not other.is_oni:
-                    actor.memory.update_prediction(other.a_id, other.pos)
+                others.append(status)
+                if not other.frozen:
+                    actor.memory.observe(status, state.turn)
+                    if actor.is_oni and not other.is_oni and not other.shield:
+                        reports[other.a_id] = status
+            elements = []
+            for pos, item in state.grid_items.items() if state.mode != "last_tile" else ():
+                if visible(pos):
+                    # A decoy and a real key are indistinguishable until identified.
+                    elements.append(Element(pos=pos, kind=item.kind))
+                    actor.memory.known_elements[pos] = {"kind": item.kind, "last_turn": state.turn}
+            section = "hunters" if actor.is_oni else "runners"
+            actor.memory.prune(
+                state.turn, self.learning.get(section, {}).get("memory_turns", 5), visible
+            )
+            memory = {
+                "current_turn": state.turn,
+                "nav": state.nav,
+                "grid_map": state.grid,
+                "mode": state.mode,
+                "hiding": state.hiding,
+                "learning": self.learning,
+                "exit_open": state.exit_open,
+                "exit_pos": state.exit_pos if state.exit_open else None,
+                "bases": state.bases,
+                "flags": state.flags.copy(),
+                "territory": state.territory.copy(),
+                "frozen": [a.pos for a in active if a.frozen] if not actor.is_oni else [],
+            }
+            if state.mode == "last_tile":
+                memory["gaps"] = frozenset(state.grid_items)
+            elif state.mode == "red_light":
+                memory["watcher"] = next(a.pos for a in active if a.is_oni)
+                memory["signal"] = signal(state.config["world"]["seed"], state.turn)
+            views[actor.a_id] = LocalView(
+                pos=actor.pos, actors=others, elements=elements, memory=memory
+            )
 
-        visible_elements = []
-        for pos, element in state.grid_items.items():
-            if self._is_visible(actor.pos, pos, vision, state.grid):
-                visible_elements.append(element)
-                actor.memory.record_element(pos, element)
-
-        memory = actor.memory.get_relevant(state.turn)
-        memory["grid_map"] = state.grid
-        memory["exit_open"] = state.exit_open
-        memory["exit_pos"] = state.exit_pos
-
-        return LocalView(
-            pos=actor.pos,
-            actors=visible_actors,
-            elements=visible_elements,
-            memory=memory,
-        )
-
-    def _share_oni_sightings(self, views, state):
-        shared = {}
-        for a_id, view in views.items():
-            if not state.actor_data[a_id].is_oni:
-                continue
-            for status in view.actors:
-                if not status.is_oni:
-                    shared[status.a_id] = status
-
-        if not shared:
-            return
-
-        for a_id, view in views.items():
-            actor = state.actor_data[a_id]
-            if not actor.is_oni:
-                continue
-            present = {status.a_id for status in view.actors}
-            for target_id, status in shared.items():
-                if target_id not in present:
-                    actor.memory.update_seen_actor(target_id, status, state.turn)
-                    actor.memory.update_prediction(target_id, status.pos)
-                    view.actors.append(status)
-            view.memory = actor.memory.get_relevant(state.turn)
-            view.memory["grid_map"] = state.grid
-            view.memory["exit_open"] = state.exit_open
-            view.memory["exit_pos"] = state.exit_pos
-
-    def _is_visible(self, p1, p2, vision, grid, ignore_walls=False):
-        p1, p2 = tuple(map(int, p1)), tuple(map(int, p2))
-        if abs(p1[0] - p2[0]) + abs(p1[1] - p2[1]) > vision:
-            return False
-        if ignore_walls:
-            return True
-        return Pathfinder(grid).has_los(p1, p2)
-
-    def inject_learning(self, state, resolved_actions):
-        return None
+        for actor in active:
+            # Reports are never added to the direct line of sight. A teammate can
+            # suggest a flank but cannot perform a tag or discovery through a wall.
+            if actor.is_oni and self.learning.get("hunters", {}).get("share_sightings", True):
+                for name, status in reports.items():
+                    if actor.memory.seen_actors.get(name, {}).get("last_turn") != state.turn:
+                        actor.memory.observe(status, state.turn)
+            views[actor.a_id].memory["actors"] = actor.memory.seen_actors.copy()
+            views[actor.a_id].memory["elements"] = actor.memory.known_elements.copy()
+        return views

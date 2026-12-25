@@ -1,8 +1,6 @@
-import numpy as np
-
-from pkg.engine.pathfinder import Pathfinder
+from pkg.engine.pathfinder import add, delta, manhattan
 from pkg.entities.actor import BaseActor
-from pkg.schema.models import ActionType, Intent, Priority
+from pkg.schema.models import Priority
 
 
 class Oni(BaseActor):
@@ -11,103 +9,103 @@ class Oni(BaseActor):
         self.is_oni = True
         self.role = role
         self.vision_range = config["entities"]["oni"]["vision_range"]
+        self.searched = set()
 
     def decide(self, view):
-        if self.confused > 0:
-            return Intent(target_pos=self.pos, priority=int(Priority.WAIT), action_type=ActionType.STAY)
-        grid = view.memory.get("grid_map")
-        if grid is None:
-            return Intent(target_pos=self.pos, priority=int(Priority.WAIT))
-        humans = [a for a in view.actors if not a.is_oni and a.alive and not a.escaped]
-        target = None
-        if humans:
-            target = min(humans, key=lambda h: self._l1(self.pos, h.pos))
-            predicted = self._predict_target(target.a_id, target.pos, view.memory)
-        else:
-            remembered = self._latest_remembered_human(view.memory)
-            if remembered is not None:
-                predicted = remembered
-            else:
-                return Intent(target_pos=self._patrol(grid, view.memory.get("current_turn", 0)), priority=int(Priority.WAIT))
-        finder = Pathfinder(grid)
-        if self.role == "CHASER" and target is not None:
-            destination = target.pos
-        elif self.role == "BLOCKER":
-            destination = self._block_position(predicted, grid, finder)
-        elif self.role == "AMBUSHER":
-            destination = self._ambush_position(predicted, grid)
-        else:
-            destination = predicted
-        return Intent(target_pos=destination, priority=int(Priority.SKILL_HIGH if target is not None else Priority.MOVE_DEFAULT), action_type=ActionType.MOVE, metadata={"target_id": target.a_id if target is not None else None})
+        mem = view.memory
+        if mem["mode"] == "red_light":
+            return self.wait("watch" if mem["signal"] == "watch" else "count")
+        if mem["hiding"]:
+            return self.wait("count")
+        if self.stun or (self.slow_duration and mem["current_turn"] % 2 == 0):
+            return self.wait("slow")
+        nav = mem["nav"]
+        self.visits[self.pos] = self.visits.get(self.pos, 0) + 1
+        targets = {
+            name: info
+            for name, info in mem["actors"].items()
+            if not info["is_oni"] and info["pos"] != self.pos
+        }
+        self.brain.observe(self.pos, 100, 1)
+        if not targets:
+            if mem["mode"] == "hide_and_seek":
+                return self._search(view)
+            return self.explore(view, "patrol")
 
-    def _predict_target(self, target_id, current_pos, memory):
-        history = memory.get("prediction_map", {}).get(target_id, [])
-        if len(history) >= 2:
-            prev, last = np.array(history[-2]), np.array(history[-1])
-            velocity = np.clip(last-prev, -1, 1)
-            return tuple(map(int, last + velocity*2))
-        return tuple(current_pos)
+        self.target_node = None
+        name = min(
+            targets,
+            key=lambda key: (
+                nav.distance(self.pos, targets[key]["pos"])
+                + 2 * (mem["current_turn"] - targets[key]["last_turn"])
+            ),
+        )
+        target = targets[name]
+        pos = target["pos"]
+        dist = nav.distance(self.pos, pos)
+        seen = target["last_turn"] == mem["current_turn"]
+        lead = mem["learning"].get("hunters", {}).get("lead_turns", 3)
+        destination, mode = pos, "chase" if seen else "investigate"
+        if self.role != "CHASER" and dist > 3 and mem["mode"] != "hide_and_seek":
+            predicted = self._intercept(nav, pos, target["previous"], lead)
+            if predicted != pos:
+                destination, mode = predicted, "flank" if self.role == "AMBUSHER" else "intercept"
+        return self.route(
+            view,
+            destination,
+            mode,
+            Priority.SKILL_HIGH,
+            target_id=name,
+            dash=seen and 2 <= dist <= 5 and not self.cooldown and mem["mode"] != "hide_and_seek",
+        )
 
-    def _latest_remembered_human(self, memory):
-        seen = [info for info in memory.get("actors", {}).values() if not info.get("is_oni") and info.get("pos") is not None]
-        return tuple(max(seen, key=lambda info: info.get("last_turn", -1))["pos"]) if seen else None
-
-    def _block_position(self, predicted, grid, finder):
-        py, px = predicted
-        dmap = finder.generate_dijkstra_map(self._nearest_valid((py, px), grid))
-        best, best_score = self._nearest_valid((py, px), grid), float("inf")
-        for radius in range(1, 6):
-            for dy, dx in ((radius,0),(-radius,0),(0,radius),(0,-radius)):
-                p = (py+dy, px+dx)
-                if not self._valid(p, grid):
-                    continue
-                score = dmap[p] + self._connectivity(p, grid)*2
-                if score < best_score:
-                    best_score, best = score, p
+    def _intercept(self, nav, pos, prev, lead):
+        """Project along open tiles only; try a reachable cut-off just beyond a bend."""
+        direction = delta(prev, pos)
+        if manhattan(prev, pos) != 1:
+            return pos
+        cursor = pos
+        best, high = pos, float("-inf")
+        for travel in range(1, lead + 1):
+            nxt = add(cursor, direction)
+            if nxt not in nav.neighbors[cursor]:
+                # Pick an open corner instead of projecting straight through the screen.
+                bends = [p for p in nav.neighbors[cursor] if p != prev]
+                if not bends:
+                    break
+                nxt = min(bends, key=nav.distances(self.pos).get)
+                direction = delta(cursor, nxt)
+            prev, cursor = cursor, nxt
+            arrival = nav.distance(self.pos, cursor)
+            if arrival >= nav.distance(self.pos, pos) + travel or cursor == self.pos:
+                continue
+            choke = len(nav.neighbors[cursor]) == 2
+            hidden = not nav.has_los(cursor, pos)
+            score = (
+                1.5 * choke + (3 if self.role == "AMBUSHER" else 1) * hidden - abs(arrival - travel)
+            )
+            if score > high:
+                high, best = score, cursor
         return best
 
-    def _ambush_position(self, predicted, grid):
-        py, px = predicted
-        best, best_score = self._nearest_valid((py, px), grid), float("inf")
-        for dy in range(-3, 4):
-            for dx in range(-3, 4):
-                p = (py+dy, px+dx)
-                if self._valid(p, grid):
-                    score = self._connectivity(p, grid) + 0.2*self._l1(p, predicted)
-                    if score < best_score:
-                        best_score, best = score, p
-        return best
-
-    def _patrol(self, grid, turn):
-        rng = np.random.default_rng((hash(self.a_id)+int(turn)) & 0xFFFFFFFF)
-        for _ in range(30):
-            y, x = int(rng.integers(0, grid.shape[0])), int(rng.integers(0, grid.shape[1]))
-            if grid[y, x] == 0:
-                return (y, x)
-        return self.pos
-
-    @staticmethod
-    def _valid(p, grid):
-        return 0 <= p[0] < grid.shape[0] and 0 <= p[1] < grid.shape[1] and grid[p] == 0
-
-    def _nearest_valid(self, p, grid):
-        if self._valid(p, grid):
-            return p
-        for radius in range(1, max(grid.shape)):
-            for dy in range(-radius, radius+1):
-                for dx in (-radius, radius):
-                    q = (p[0]+dy, p[1]+dx)
-                    if self._valid(q, grid): return q
-            for dx in range(-radius+1, radius):
-                for dy in (-radius, radius):
-                    q = (p[0]+dy, p[1]+dx)
-                    if self._valid(q, grid): return q
-        return self.pos
-
-    @staticmethod
-    def _connectivity(p, grid):
-        return sum(0 <= p[0]+dy < grid.shape[0] and 0 <= p[1]+dx < grid.shape[1] and grid[p[0]+dy, p[1]+dx] == 0 for dy, dx in ((0,1),(0,-1),(1,0),(-1,0)))
-
-    @staticmethod
-    def _l1(a, b):
-        return abs(a[0]-b[0]) + abs(a[1]-b[1])
+    def _search(self, view):
+        nav = view.memory["nav"]
+        reach = self.config["game_rules"]["find_range"]
+        self.searched.update(
+            p for p in nav.cells if manhattan(self.pos, p) <= reach and nav.has_los(self.pos, p)
+        )
+        if self.target_node is None or self.target_node in self.searched or self.blocked_turns:
+            candidates = [p for p in nav.cells if p not in self.searched]
+            if not candidates:
+                return self.explore(view, "search")
+            friends = [a.pos for a in view.actors if a.is_oni]
+            self.target_node = min(
+                candidates,
+                key=lambda p: (
+                    nav.distance(self.pos, p)
+                    + 0.12 * nav.exposure(p)
+                    + 4 * any(manhattan(f, p) <= 3 for f in friends)
+                    + self.rng.random()
+                ),
+            )
+        return self.route(view, self.target_node, "search")

@@ -1,7 +1,11 @@
-from collections import deque
+"""Seeded, connected game boards. Only escape mode spawns the original key items."""
+
+from random import Random
 
 import numpy as np
 
+from pkg.engine.modes import MODES, TEAM_MODES, TEAMS
+from pkg.engine.pathfinder import DIRECTIONS, Pathfinder, add
 from pkg.engine.state import WorldState
 from pkg.entities.humans.human_base import Human
 from pkg.entities.humans.oracle import Oracle
@@ -13,107 +17,213 @@ class WorldGenerator:
     def __init__(self, seed=None, generation_cfg=None):
         self.seed = seed
         self.generation_cfg = generation_cfg or {}
-        self.rng = np.random.default_rng(seed)
 
     def build_initial_state(self, config):
-        size = int(config["world"]["grid_size"])
-        wall_density = float(config["world"].get("wall_density", 0.2))
-        grid, walkable = self._build_connected_grid(size, wall_density)
-
-        human_count = int(config["entities"]["human"]["count"])
-        oracle_count = min(human_count, int(config["entities"]["human"].get("oracle_count", 1)))
-        oni_count = int(config["entities"]["oni"]["count"])
-        human_cells, oni_cells, exit_pos, item_cells = self._allocate_positions(walkable, human_count, oni_count)
+        world = config["world"]
+        size = int(world["grid_size"])
+        mode = world.get("mode", "escape")
+        if mode not in MODES:
+            raise ValueError(f"Unknown game mode: {mode}")
+        if size < 9 or size % 2 == 0:
+            raise ValueError("grid_size must be odd and at least 9")
+        seed = self.seed if self.seed is not None else world.get("seed")
+        self.rng = Random(seed)
+        grid = (
+            self._maze(size) if mode == "maze" else self._arena(size, world["wall_density"], mode)
+        )
+        nav = Pathfinder(grid)
+        cells = list(nav.cells)
+        self.rng.shuffle(cells)
+        runners = int(config["entities"]["human"]["count"])
+        hunters = int(config["entities"]["oni"]["count"]) if MODES[mode].hunters else 0
+        if runners < 1 or hunters < 0 or runners + hunters >= len(cells):
+            raise ValueError("Invalid player count for this board")
+        if mode in TEAM_MODES and runners % 2:
+            raise ValueError("Team modes require equal rosters")
+        bases = {TEAMS[0]: (size // 2, 2), TEAMS[1]: (size // 2, size - 3)}
+        exit_pos = cells.pop()
+        if mode in TEAM_MODES:
+            cells.append(exit_pos)
+            left = sorted(
+                (p for p in cells if p[1] < size // 2 and p != bases[TEAMS[0]]),
+                key=nav.distances(bases[TEAMS[0]]).get,
+            )
+            if len(left) < runners // 2:
+                raise ValueError("Not enough mirrored starting positions")
+            starts = [q for y, x in left[: runners // 2] for q in ((y, x), (y, size - 1 - x))]
+        elif mode == "red_light":
+            if hunters != 1 or runners > size - 2:
+                raise ValueError("Red light needs one watcher and a free starting row")
+            starts = [
+                (size - 2, 1 + ((size - 2) * (2 * i + 1)) // (2 * runners)) for i in range(runners)
+            ]
+            self.rng.shuffle(starts)
+        elif mode == "maze":
+            # Choose separated starts with a comparable route length, then shuffle lane order.
+            exit_pos = max(nav.cells, key=nav.distances(exit_pos).get)
+            distance = nav.distances(exit_pos)
+            band = max(distance.values()) * 0.78
+            cells = [p for p in nav.cells if p != exit_pos]
+            self.rng.shuffle(cells)
+            candidates = sorted(cells, key=lambda p: abs(distance[p] - band))
+            starts = self._spread(candidates[: max(16, runners * 3)], runners, nav)
+            self.rng.shuffle(starts)
+        elif mode == "treasure":
+            # Leave collecting space on every side and randomize the first anchor.
+            inner = [p for p in cells if min(*p, size - 1 - p[0], size - 1 - p[1]) >= 2]
+            starts = self._spread(inner if len(inner) >= runners else cells, runners, nav)
+            self.rng.shuffle(starts)
+        else:
+            starts = self._spread(cells, runners, nav)
+            if mode == "last_tile":
+                self.rng.shuffle(starts)
+        available = [p for p in cells if p not in starts]
+        min_dist = self.generation_cfg.get("spawn_logic", {}).get("min_dist_human_to_oni", 6)
+        if mode == "red_light":
+            seeker_cells = [(1, size // 2)]
+        elif hunters:
+            distances = [nav.distances(p) for p in starts]
+            far = sorted(available, key=lambda p: min(d[p] for d in distances), reverse=True)
+            candidates = [p for p in far if min(d[p] for d in distances) >= min_dist]
+            if len(candidates) < hunters:
+                candidates = far[:hunters]
+            self.rng.shuffle(candidates)
+            seeker_cells = self._spread(candidates, hunters, nav)
+            available = [p for p in available if p not in seeker_cells]
+        else:
+            seeker_cells = []
 
         actors = {}
-        normal_humans = human_count - oracle_count
-        for idx in range(normal_humans):
-            actors[f"H{idx:02d}"] = Human(f"H{idx:02d}", human_cells[idx], config)
-        for idx in range(oracle_count):
-            cell = human_cells[normal_humans + idx]
-            actors[f"ORACLE{idx:02d}"] = Oracle(f"ORACLE{idx:02d}", cell, config)
+        oracle_count = config["entities"]["human"].get("oracle_count", 0) if mode == "escape" else 0
+        for idx, pos in enumerate(starts):
+            oracle = idx >= runners - oracle_count
+            name = f"ORACLE{idx - (runners - oracle_count):02d}" if oracle else f"H{idx:02d}"
+            actor = (Oracle if oracle else Human)(name, pos, config)
+            if mode in TEAM_MODES:
+                actor.team = TEAMS[idx % 2]
+                actor.role = (
+                    "GUARD" if mode == "capture_the_flag" and idx < 2 and runners >= 4 else "SCOUT"
+                )
+                actor.lane_side = 1 if (idx // 2) % 2 else -1
+            actors[name] = actor
 
         roles = ("CHASER", "BLOCKER", "AMBUSHER")
-        for idx in range(oni_count):
-            actors[f"O{idx:02d}"] = Oni(f"O{idx:02d}", oni_cells[idx], config, role=roles[idx % len(roles)])
+        for idx, pos in enumerate(seeker_cells):
+            name = f"O{idx:02d}"
+            actors[name] = Oni(name, pos, config, role=roles[idx % len(roles)])
+        for actor in actors.values():
+            actor.rng = Random(f"{seed}/{actor.a_id}")
 
-        items = {exit_pos: Element(pos=exit_pos, kind="EXIT")}
-        self._place_keys(items, item_cells, config)
-        extras = config.get("items", {})
-        remaining = [p for p in item_cells if p not in items]
-        self.rng.shuffle(remaining)
-        for _ in range(min(int(extras.get("dolls_spawned", 3)), len(remaining))):
-            pos = remaining.pop()
-            items[pos] = Element(pos=pos, kind="DOLL")
-        for _ in range(min(int(extras.get("mp_potions_spawned", 3)), len(remaining))):
-            pos = remaining.pop()
-            items[pos] = Element(pos=pos, kind="MP_POTION")
+        items = {}
+        if mode in ("escape", "maze"):
+            items[exit_pos] = Element(pos=exit_pos, kind="EXIT")
+        if mode == "escape":
+            self._escape_items(items, available, config)
+        if mode == "treasure":
+            count = config["items"]["stars_spawned"]
+            if not 0 < count <= len(available):
+                raise ValueError("Invalid star count for this board")
+            for p in available[:count]:
+                items[p] = Element(pos=p, kind="STAR")
+        return WorldState(grid, actors, items, config, exit_pos, nav=nav, bases=bases)
 
-        return WorldState(grid=grid, actor_data=actors, map_elements=items, config=config, exit_pos=exit_pos)
+    def _spread(self, available, count, nav):
+        """Farthest-point placement avoids overlapping or adjacent starting groups."""
+        if count > len(available):
+            raise ValueError("Not enough free starting positions")
+        selected = [available[0]]
+        while len(selected) < count:
+            fields = [nav.distances(p) for p in selected]
+            selected.append(max(available, key=lambda p: min(d[p] for d in fields)))
+        return selected
 
-    def _build_connected_grid(self, size, wall_density):
-        for _ in range(30):
-            grid = (self.rng.random((size, size)) < wall_density).astype(np.int8)
-            grid[0, :] = grid[-1, :] = 1
-            grid[:, 0] = grid[:, -1] = 1
-            component = self._largest_component(grid)
-            if len(component) >= max(40, size * size // 2):
-                return grid, component
+    def _arena(self, size, density, mode):
+        mirror = mode in TEAM_MODES
+        if not 0 <= density < 0.6:
+            raise ValueError("wall_density must be in [0, 0.6)")
         grid = np.zeros((size, size), dtype=np.int8)
-        grid[0, :] = grid[-1, :] = 1
-        grid[:, 0] = grid[:, -1] = 1
-        return grid, self._largest_component(grid)
+        grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 1
+        mid = size // 2
+        reserved = set()
+        if mode == "red_light":
+            reserved.update((row, x) for row in (1, 2, size - 2) for x in range(size))
+            density *= 0.75
+        if mode == "last_tile":
+            density *= 0.53
+        if mirror:
+            reserved.update((r, mid) for r in range(size))
+            for x in (2, size - 3):
+                reserved.update((mid + dy, x + dx) for dy, dx in (*DIRECTIONS, (0, 0)))
+            if mode == "capture_the_flag":
+                # Keep the two bases connected by two independent flanking routes.
+                # The centre may still be a shortcut or a choke point.
+                for x in (2, size - 3):
+                    reserved.update((y, x) for y in range(mid - 3, mid + 4))
+                for y in (mid - 3, mid + 3):
+                    reserved.update((y, x) for x in range(2, size - 2))
+                density *= 0.8
+        budget = round((size - 2) ** 2 * density)
+        # Grow short screens and L shapes, keeping a central lane and spawn areas clear.
+        for _ in range(size * size):
+            if budget <= 0:
+                break
+            y = self.rng.randrange(2, size - 2)
+            x = self.rng.randrange(2, mid if mirror else size - 2)
+            dy, dx = self.rng.choice(DIRECTIONS)
+            shape = {(y, x), (y + dy, x + dx)}
+            if self.rng.random() < 0.6:
+                shape.add((y + dx, x - dy))
+            if mirror:
+                shape |= {(r, size - 1 - c) for r, c in shape}
+            if any(grid[p] or p in reserved for p in shape):
+                continue
+            for p in shape:
+                grid[p] = 1
+            nav = Pathfinder(grid)
+            if len(nav.distances(nav.cells[0])) != len(nav.cells):
+                for p in shape:
+                    grid[p] = 0
+                continue
+            budget -= len(shape)
+        return grid
 
-    def _largest_component(self, grid):
-        visited, best = set(), []
-        h, w = grid.shape
-        for y in range(h):
-            for x in range(w):
-                start = (y, x)
-                if grid[start] == 1 or start in visited:
-                    continue
-                component = []
-                queue = deque([start])
-                visited.add(start)
-                while queue:
-                    cur = queue.popleft()
-                    component.append(cur)
-                    for dy, dx in ((0,1),(0,-1),(1,0),(-1,0)):
-                        nxt = (cur[0]+dy, cur[1]+dx)
-                        if 0 <= nxt[0] < h and 0 <= nxt[1] < w and grid[nxt] == 0 and nxt not in visited:
-                            visited.add(nxt)
-                            queue.append(nxt)
-                if len(component) > len(best):
-                    best = component
-        return best
+    def _maze(self, size):
+        """Randomized depth-first carving with a handful of extra loops for overtaking."""
+        grid = np.ones((size, size), dtype=np.int8)
+        grid[1, 1] = 0
+        stack = [(1, 1)]
+        while stack:
+            pos = stack[-1]
+            choices = []
+            for direction in DIRECTIONS:
+                between = add(pos, direction)
+                nxt = add(between, direction)
+                if 0 < nxt[0] < size - 1 and 0 < nxt[1] < size - 1 and grid[nxt]:
+                    choices.append((between, nxt))
+            if choices:
+                between, nxt = self.rng.choice(choices)
+                grid[between] = grid[nxt] = 0
+                stack.append(nxt)
+            else:
+                stack.pop()
+        chance = self.generation_cfg.get("map_generation", {}).get("maze_shortcuts", 0.045)
+        for y in range(1, size - 1):
+            for x in range(1, size - 1):
+                if grid[y, x] and (y + x) % 2 and self.rng.random() < chance:
+                    grid[y, x] = 0
+        return grid
 
-    def _allocate_positions(self, walkable, human_count, oni_count):
-        cells = list(walkable)
-        self.rng.shuffle(cells)
-        anchor = cells[0]
-        human_cells = sorted(cells, key=lambda p: abs(p[0]-anchor[0]) + abs(p[1]-anchor[1]))[:human_count]
-        used = set(human_cells)
-        min_dist = int(self.generation_cfg.get("spawn_logic", {}).get("min_dist_human_to_oni", 12))
-        oni_candidates = [p for p in cells if p not in used and min(abs(p[0]-h[0])+abs(p[1]-h[1]) for h in human_cells) >= min_dist]
-        if len(oni_candidates) < oni_count:
-            oni_candidates = [p for p in cells if p not in used]
-            oni_candidates.sort(key=lambda p: min(abs(p[0]-h[0])+abs(p[1]-h[1]) for h in human_cells), reverse=True)
-        oni_cells = oni_candidates[:oni_count]
-        used.update(oni_cells)
-        exit_candidates = [p for p in cells if p not in used]
-        exit_pos = max(exit_candidates, key=lambda p: min(abs(p[0]-h[0])+abs(p[1]-h[1]) for h in human_cells))
-        used.add(exit_pos)
-        return human_cells, oni_cells, exit_pos, [p for p in cells if p not in used]
-
-    def _place_keys(self, items, item_cells, config):
+    def _escape_items(self, items, available, config):
         rules = config["game_rules"]
-        total = min(int(rules.get("total_keys_spawned", 16)), len(item_cells))
-        fake_ratio = float(rules.get("fake_key_ratio", 0.5))
-        needed = int(rules.get("num_keys_needed", 5))
-        available = list(item_cells)
-        self.rng.shuffle(available)
-        real_count = min(total, max(needed, int(round(total * (1.0 - fake_ratio)))))
-        flags = [True] * real_count + [False] * (total - real_count)
-        self.rng.shuffle(flags)
-        for pos, is_real in zip(available[:total], flags):
-            items[pos] = Element(pos=pos, kind="KEY", properties={"real": bool(is_real)})
+        total = rules["total_keys_spawned"]
+        needed = rules["num_keys_needed"]
+        if not 0 <= needed <= total <= len(available):
+            raise ValueError("Not enough keys or available cells to open the exit")
+        real = max(needed, round(total * (1 - rules["fake_key_ratio"])))
+        for i in range(total):
+            p = available.pop()
+            items[p] = Element(pos=p, kind="KEY", properties={"real": i < real})
+        for kind, option in (("DOLL", "dolls_spawned"), ("MP_POTION", "mp_potions_spawned")):
+            for _ in range(min(len(available), config.get("items", {}).get(option, 0))):
+                p = available.pop()
+                items[p] = Element(pos=p, kind=kind)
