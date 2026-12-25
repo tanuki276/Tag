@@ -1,44 +1,95 @@
-name: Simulation Engine
+name: Koromaru Park
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "種目（all で全12種）"
+        type: choice
+        default: tag
+        options:
+          - tag
+          - hide_and_seek
+          - maze
+          - escape
+          - freeze_tag
+          - infection
+          - treasure
+          - capture_the_flag
+          - territory
+          - snowball
+          - red_light
+          - last_tile
+          - all
+      seed:
+        description: "シード（空欄でおすすめの試合）"
+        type: string
+        default: ""
+      balance:
+        description: "鬼のいる種目のバランス"
+        type: choice
+        default: balanced
+        options: [balanced, runners, hunters]
+      height:
+        description: "解像度"
+        type: choice
+        default: "720"
+        options: ["540", "720", "1080"]
+      camera:
+        description: "カメラ（auto は見せ場で接写）"
+        type: choice
+        default: auto
+        options: [auto, wide]
+
+permissions:
+  contents: read
 
 jobs:
-  run:
+  simulate:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-
-      - name: Install
-        run: pip install -e ".[dev]"
-
-      - name: Test
-        run: pytest -q
-
-      - name: Run
-        run: python main.py
-
-      - name: Install ffmpeg
+          python-version: "3.12"
+          cache: pip
+      - name: Install headless OpenGL and Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Create Video
+          sudo apt-get install -y libegl1 libegl-mesa0 libgl1-mesa-dri
+          python -m pip install -e ".[dev]"
+      - name: Test simulation and MP4 output
+        run: python -m pytest -q
+        env:
+          TAG_TEST_VIDEO: "1"
+      - name: Render match
+        env:
+          MODE: ${{ inputs.mode || 'tag' }}
+          SEED: ${{ inputs.seed }}
+          HEIGHT: ${{ inputs.height || '720' }}
+          BALANCE: ${{ inputs.balance || 'balanced' }}
+          CAMERA: ${{ inputs.camera || 'auto' }}
         run: |
-          ffmpeg -framerate 10 -i frames/frame_%03d.png -c:v libx264 -pix_fmt yuv420p -y result.mp4
-          rm -rf frames
-
-      - name: Upload Video
-        if: always()
+          output="results/${MODE}.mp4"
+          options=()
+          if [ -n "$SEED" ]; then options+=(--seed "$SEED"); fi
+          if [ "$MODE" = "all" ]; then
+            output="results"
+            options+=(--compilation)
+          fi
+          python main.py --mode "$MODE" --height "$HEIGHT" "${options[@]}" \
+            --balance "$BALANCE" --camera "$CAMERA" --output "$output" --replay
+      - name: Upload videos and match logs
         uses: actions/upload-artifact@v4
         with:
-          name: simulation-video
-          path: result.mp4
-          if-no-files-found: warn
+          name: koromaru-${{ inputs.mode || 'tag' }}
+          path: results/
+          if-no-files-found: error

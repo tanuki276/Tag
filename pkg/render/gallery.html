@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>ころまるパーク ｜ 対戦シアター</title>
+<style>
+:root{--ink:#242644;--turq:#10746f;--line:#dedfd6;--yellow:#ffde50;--white:#fffefa}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#f8f6ed;font:600 15px/1.6 system-ui,"Hiragino Maru Gothic ProN","Yu Gothic",sans-serif}
+button,a,input{font:inherit;color:inherit;cursor:pointer}button{border:0;background:none;padding:0}
+button:focus-visible,a:focus-visible,video:focus-visible{outline:3px solid #ee4871;outline-offset:3px}
+header,main{width:min(1260px,93vw);margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:26px 0 22px;gap:12px}
+h1,h2,h3,p{margin:0}h1{display:flex;align-items:center;gap:12px;font-size:27px;letter-spacing:-.04em;font-weight:950}
+header svg{width:59px;height:54px}
+header label{display:flex;align-items:center;gap:9px;font-size:14px}
+input{appearance:none;margin:0;width:43px;height:25px;border-radius:14px;background:#cccac5;position:relative}
+input:before{content:"";position:absolute;left:4px;top:4px;width:17px;height:17px;border-radius:50%;background:white}
+input:checked{background:var(--turq)}input:checked:before{left:22px}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(282px,26.5%);gap:26px;padding-bottom:45px}
+article,aside{background:var(--white);border:1px solid var(--line);border-radius:25px;box-shadow:0 4px 0 #e9e7dd;overflow:hidden}
+article{align-self:start}video{display:block;width:100%;aspect-ratio:16/9;background:var(--ink);object-fit:contain}
+.info{padding:21px 26px 4px;display:flex;gap:15px;justify-content:space-between;align-items:center}
+h2{font-size:clamp(21px,2.3vw,32px);line-height:1.4;letter-spacing:-.025em}
+#goal{margin-top:5px;color:#636679;font-weight:500}
+#next{padding:10px 18px;border-radius:23px;background:var(--yellow);border:2px solid var(--ink);box-shadow:0 3px var(--ink);white-space:nowrap;font-weight:800}
+#next:hover{background:#ffea7f}#next:active{box-shadow:none;transform:translateY(2px)}
+#next svg{vertical-align:-4px;width:19px;height:19px;margin-left:7px}
+.highlights{margin:18px 26px 0;padding:17px 0 22px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.highlights h3{font-size:14px;margin-right:6px}
+.highlights button{display:flex;align-items:center;gap:8px;border-radius:12px;background:#e5f5ee;color:#185851;font-size:13px;padding:7px 11px}
+.highlights button:hover{background:#c2f2df}
+time{font-variant-numeric:tabular-nums;font-size:13px;font-weight:650}
+aside{padding:16px 12px 12px;align-self:start}
+aside h3{padding:0 9px 11px;display:flex;align-items:center;justify-content:space-between;font-size:17px}
+#position{font-variant-numeric:tabular-nums;color:#66687b;font-size:14px}
+nav{display:grid;gap:3px}
+nav button{display:flex;align-items:center;text-align:left;border-radius:15px;padding:7px 8px;gap:13px;font-weight:780;border:2px solid transparent}
+nav button:hover{background:#f4f4e9}nav button[aria-current=true]{background:#e3f6ee;border-color:#2c9a88}
+img{width:31%;border-radius:8px;aspect-ratio:16/9;object-fit:cover}
+nav time{color:#6c6b7e;display:block;font-size:12px}nav button[aria-current=true] time{color:var(--turq)}
+[hidden]{display:none!important}
+#error{color:#a53034;background:#fff4e0;padding:12px}
+@media(min-width:991px){
+  aside{align-self:stretch;display:flex;flex-direction:column}
+  nav{height:0;flex:1 0 auto;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#9dcac0 transparent;position:relative}
+}
+@media(max-width:990px){main{grid-template-columns:minmax(0,1fr);gap:18px}nav{grid-template-columns:repeat(3,minmax(0,1fr))}nav button{gap:8px;font-size:14px}}
+@media(max-width:690px){header{padding:15px 0}header svg{width:43px;height:42px}h1{font-size:20px;gap:5px}
+header label{font-size:12px;gap:6px}nav{grid-template-columns:1fr}article,aside{border-radius:19px}
+.info{padding:16px 16px 0;gap:8px;align-items:flex-start}#goal{font-size:13px}#next{font-size:13px;padding:6px 10px}
+#next svg{margin-left:3px}.highlights{margin:14px 16px 0;padding:10px 0 15px}.highlights h3{width:100%}
+nav button{gap:16px;font-size:16px}nav img{width:103px}nav time{font-size:13px}}
+</style>
+</head>
+<body>
+<header>
+<h1>
+<svg viewBox="0 0 66 64" aria-hidden="true">
+<ellipse cx="33" cy="58" rx="23" ry="4" fill="#e3dfce"/>
+<g stroke="#252644" stroke-width="2.6" stroke-linejoin="round">
+<path d="M33 20V10" fill="none"/><path d="M33 13Q30 1 16 4Q16 16 33 13Z" fill="#a4df59"/><path d="M33 13Q36 1 50 3Q49 15 33 13Z" fill="#77cc4d"/>
+<circle cx="33" cy="37" r="22" fill="#64ceff"/><path d="M29 40q4 5 8 0" fill="none" stroke-linecap="round"/>
+</g><g fill="#252644"><ellipse cx="25" cy="35" rx="2.6" ry="3.6"/><ellipse cx="41" cy="35" rx="2.6" ry="3.6"/></g>
+<g fill="#ff8f9e"><ellipse cx="21" cy="41" rx="4" ry="2.4"/><ellipse cx="45" cy="41" rx="4" ry="2.4"/></g>
+</svg>ころまるパーク</h1>
+<label><input id="autoplay" type="checkbox" checked role="switch">連続再生</label>
+</header>
+<main>
+<article>
+<video id="movie" controls playsinline preload="auto"></video>
+<p id="error" hidden>動画が読み込めませんでした。ZIPをすべて展開してから開いてください。</p>
+<div class="info"><div aria-live="polite"><h2 id="title"></h2><p id="goal"></p></div>
+<button id="next">次の試合<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M13 5l7 7-7 7"/></svg></button></div>
+<div class="highlights" id="jumps"><h3>見どころ</h3></div>
+</article>
+<aside>
+<h3>ゲームモード<span id="position"></span></h3>
+<nav aria-label="試合を選ぶ" id="list"></nav>
+</aside>
+</main>
+<script>
+const matches = /* MATCHES */;
+const el = id => document.getElementById(id);
+const movie = el("movie");
+const clock = seconds => Math.floor(seconds/60) + ":" + String(Math.floor(seconds%60)).padStart(2,"0");
+let current = 0;
+function play(){
+  movie.play().catch(() => { /* Playback can still be started with native controls. */ });
+}
+function loadMatch(index, start=true) {
+  current = index;
+  const game = matches[index];
+  el("error").hidden = true;
+  el("title").textContent = game.title;
+  el("goal").textContent = game.objective;
+  el("position").textContent = (index+1) + " / " + matches.length;
+  movie.poster = game.poster;
+  movie.src = game.file;
+  movie.setAttribute("aria-label",game.title);
+  for (const [i, row] of Array.from(el("list").children).entries())
+    row.setAttribute("aria-current",String(i === index));
+  const list = el("list");
+  const selected = list.children[index];
+  if (list.scrollHeight > list.clientHeight) {
+    const bottom = selected.offsetTop + selected.offsetHeight;
+    if (selected.offsetTop < list.scrollTop) list.scrollTop = selected.offsetTop;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }
+  el("jumps").querySelectorAll("button").forEach(button => button.remove());
+  for (const [when, name] of game.highlights) {
+    const jump = document.createElement("button");
+    const time = document.createElement("time");
+    time.textContent = clock(when);
+    jump.append(time, name);
+    jump.onclick = () => { movie.currentTime = when; play(); };
+    el("jumps").append(jump);
+  }
+  if (start) play();
+}
+for (const [i,game] of matches.entries()) {
+  const row = document.createElement("button");
+  const image = document.createElement("img");
+  image.src = game.thumb;
+  image.alt = "";
+  const name = document.createElement("span");
+  const duration = document.createElement("time");
+  duration.textContent = clock(game.duration);
+  name.append(game.title, duration);
+  row.title = game.title + "　シード " + game.seed;
+  row.append(image, name);
+  row.onclick = () => { loadMatch(i); if (movie.getBoundingClientRect().top < 0) movie.scrollIntoView(); };
+  el("list").append(row);
+}
+movie.addEventListener("ended", () => {
+  if (el("autoplay").checked && current+1 < matches.length) loadMatch(current+1);
+});
+movie.addEventListener("error", () => { el("error").hidden = false; });
+el("next").onclick = () => loadMatch((current+1)%matches.length);
+loadMatch(0,false);
+</script>
+</body>
+</html>
