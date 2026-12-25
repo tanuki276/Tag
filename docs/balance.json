@@ -1,0 +1,217 @@
+[
+  {
+    "mode": "tag",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 496,
+      "runners": 504
+    },
+    "mean_turns": 68.68,
+    "mean_captures": 4.28,
+    "events": {
+      "cover": 13983,
+      "tag": 4276
+    }
+  },
+  {
+    "mode": "hide_and_seek",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "runners": 492,
+      "hunters": 508
+    },
+    "mean_turns": 49.6,
+    "mean_captures": 4.36,
+    "events": {
+      "found": 4362
+    }
+  },
+  {
+    "mode": "maze",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "H01": 259,
+      "H00": 253,
+      "H03": 266,
+      "H02": 222
+    },
+    "mean_turns": 77.47,
+    "mean_captures": 0,
+    "events": {
+      "finish": 1000
+    }
+  },
+  {
+    "mode": "escape",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 510,
+      "runners": 490
+    },
+    "mean_turns": 37.15,
+    "mean_captures": 2.55,
+    "events": {
+      "key": 7858,
+      "decoy": 2898,
+      "identified": 4699,
+      "tag": 2554,
+      "unlock": 979,
+      "cover": 7306,
+      "escape": 2433,
+      "negative_chain_reaction": 1192,
+      "doll": 960,
+      "shield": 427,
+      "mp_potion": 108,
+      "asclepius": 12
+    }
+  },
+  {
+    "mode": "freeze_tag",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 502,
+      "runners": 498
+    },
+    "mean_turns": 50.07,
+    "mean_captures": 16.1,
+    "events": {
+      "cover": 9298,
+      "freeze": 16099,
+      "rescue": 12853
+    }
+  },
+  {
+    "mode": "infection",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 495,
+      "runners": 505
+    },
+    "mean_turns": 66.95,
+    "mean_captures": 4.93,
+    "events": {
+      "cover": 17829,
+      "convert": 4933
+    }
+  },
+  {
+    "mode": "treasure",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "H01": 158,
+      "H04": 123,
+      "draw": 245,
+      "H02": 165,
+      "H03": 136,
+      "H00": 173
+    },
+    "mean_turns": 26.75,
+    "mean_captures": 0,
+    "events": {
+      "star": 18951
+    }
+  },
+  {
+    "mode": "capture_the_flag",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "draw": 116,
+      "mint": 466,
+      "peach": 418
+    },
+    "mean_turns": 67.92,
+    "mean_captures": 0,
+    "events": {
+      "defend": 12127,
+      "flag": 4227,
+      "score": 2521
+    }
+  },
+  {
+    "mode": "territory",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "peach": 478,
+      "mint": 488,
+      "draw": 34
+    },
+    "mean_turns": 55,
+    "mean_captures": 0,
+    "events": {}
+  },
+  {
+    "mode": "snowball",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "peach": 446,
+      "mint": 470,
+      "draw": 84
+    },
+    "mean_turns": 41.05,
+    "mean_captures": 0,
+    "events": {
+      "snow_hit": 29101,
+      "snow_miss": 11921
+    }
+  },
+  {
+    "mode": "red_light",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "H02": 170,
+      "H01": 199,
+      "draw": 76,
+      "H04": 186,
+      "H00": 187,
+      "H03": 181,
+      "hunters": 1
+    },
+    "mean_turns": 25.7,
+    "mean_captures": 0,
+    "events": {
+      "sneak": 22901,
+      "finish": 1076,
+      "spotted": 1658
+    }
+  },
+  {
+    "mode": "last_tile",
+    "start_seed": 0,
+    "matches": 1000,
+    "balance": "balanced",
+    "wins": {
+      "H02": 225,
+      "H01": 249,
+      "H03": 190,
+      "H00": 228,
+      "draw": 108
+    },
+    "mean_turns": 18.5,
+    "mean_captures": 0,
+    "events": {
+      "splash": 3108
+    }
+  }
+]

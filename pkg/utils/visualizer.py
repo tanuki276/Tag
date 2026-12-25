@@ -1,57 +1,95 @@
-import os
-from io import BytesIO
-import requests
-import matplotlib.pyplot as plt
-import matplotlib.image as mpimg
-import numpy as np
-from typing import Dict, Tuple, List
-from pkg.schema.models import ActorStatus
+"""Stream 3D frames directly to H.264. No asset downloads or stale PNG directories."""
 
-class URLMapVisualizer:
-    def __init__(self, asset_urls: Dict[str, List[str]], output_dir: str = "frames"):
-        self.output_dir = output_dir
-        os.makedirs(output_dir, exist_ok=True)
-        self.imgs = {key: self._fetch_strictly(urls, key) for key, urls in asset_urls.items()}
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-    def _fetch_strictly(self, urls: List[str], name: str):
-        for url in urls:
+from imageio_ffmpeg import get_ffmpeg_exe
+
+from pkg.render.director import Director
+from pkg.render.graphics import Graphics
+from pkg.render.hud import Overlay
+from pkg.render.scene import Stage
+from pkg.render.sound import soundtrack
+
+
+@contextmanager
+def broadcast(replay, height=720, fps=24, camera="auto", samples=4):
+    width = round(height * 16 / 9 / 2) * 2
+    director = Director(replay, fps, camera)
+    graphics = Graphics(width, height, samples=samples)
+    try:
+        stage = Stage(graphics, replay)
+        overlay = Overlay(replay, width, height)
+
+        def frame(index):
+            moment = director.at(index)
+            return overlay.apply(stage.render(moment), moment)
+
+        yield director, frame, width
+    finally:
+        graphics.close()
+
+
+def render_video(
+    replay, output, *, height=720, fps=24, camera="auto", audio=True, samples=4, progress=None
+):
+    output = Path(output)
+    output.parent.mkdir(exist_ok=True, parents=True)
+    # Rename only after successful encoding, preserving any previous result on failure.
+    with (
+        TemporaryDirectory(dir=output.parent) as tmp,
+        broadcast(replay, height, fps, camera, samples) as (director, frame, width),
+    ):
+        movie = Path(tmp) / "movie.mp4"
+        command = [
+            get_ffmpeg_exe(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{width}x{height}",
+            "-framerate",
+            str(fps),
+            "-i",
+            "pipe:0",
+        ]
+        if audio:
+            music = Path(tmp) / "sound.wav"
+            soundtrack(director, music)
+            command += ["-i", str(music), "-c:a", "aac", "-b:a", "160k"]
+        command += [
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "17",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(movie),
+        ]
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
             try:
-                resp = requests.get(url, timeout=5.0)
-                resp.raise_for_status()
-                return mpimg.imread(BytesIO(resp.content))
-            except Exception:
-                continue
-        raise RuntimeError(f"CRITICAL_ASSET_MISSING: {name}")
-
-    def save_frame(self, turn: int, snapshot: Dict[str, ActorStatus], grid: np.ndarray, exit_pos: Tuple[int, int]):
-        h, w = grid.shape
-        fig, ax = plt.subplots(figsize=(w * 0.5, h * 0.5))
-        ax.set_xlim(0, w)
-        ax.set_ylim(0, h)
-        ax.axis('off')
-
-        for y in range(h):
-            for x in range(w):
-                py = h - y - 1
-                tile = "wall" if grid[y, x] == 1 else "floor"
-                ax.imshow(self.imgs[tile], extent=(x, x + 1, py, py + 1), zorder=0)
-
-        ey, ex = exit_pos
-        ax.imshow(self.imgs["exit"], extent=(ex, ex + 1, h - ey - 1, h - ey), zorder=1)
-
-        for a_id, status in snapshot.items():
-            if status.pos is None or not status.alive or status.escaped:
-                continue
-            
-            ay, ax_pos = status.pos
-            img_key = "oni" if status.is_oni else "human"
-            py = h - ay - 1
-            
-            ax.imshow(self.imgs[img_key], extent=(ax_pos, ax_pos + 1, py, py + 1), zorder=2)
-            ax.text(ax_pos + 0.5, py + 1.1, a_id, 
-                    ha='center', va='bottom', fontsize=9, color='yellow',
-                    fontweight='bold', bbox=dict(facecolor='black', alpha=0.7, lw=0, pad=1))
-
-        plt.savefig(os.path.join(self.output_dir, f"frame_{turn:03}.png"), 
-                    bbox_inches='tight', pad_inches=0, dpi=120)
-        plt.close(fig)
+                for index in range(director.length):
+                    encoder.stdin.write(frame(index).tobytes())
+                    if progress and index % (fps * 5) == 0:
+                        progress(index, director.length)
+                encoder.stdin.close()
+                if encoder.wait():
+                    raise RuntimeError(f"FFmpeg failed with exit code {encoder.returncode}")
+            except BaseException:
+                encoder.kill()
+                raise
+        movie.replace(output)
+        return director.length

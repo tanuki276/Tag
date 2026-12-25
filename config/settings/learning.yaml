@@ -1,16 +1,17 @@
-Oni_adaptation:
-  learning_rate: 0.15
-  forgetting_factor: 0.9
-  latency_turns: 5
-  prediction_weight: 0.7
-  exploration_rate: 0.1
-
-human_adaptation:
-  pattern_shuffling_threshold: 0.6
-  random_move_chance: 0.3
-  fear_radius: 4
-  memory_retention_turns: 20
-
-meta_strategy:
-  enable_feedback_loop: true
-  update_interval: 10
+# Simplified game controller, not biological recordings. Times are in turns.
+brain:
+  heading_persistence: 0.35
+  lateral_inhibition: 0.24
+  habituation: 0.5
+  noise: 0.18
+runners:
+  fear_radius: 5
+  memory_turns: 3
+  cover_bonus: 3.2
+  dash_cost: 36
+  recovery: 4
+hunters:
+  memory_turns: 6
+  lead_turns: 3
+  dash_cooldown: 6
+  share_sightings: true

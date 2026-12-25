@@ -1,47 +1,31 @@
-from typing import Protocol, Dict, Any, Tuple, Optional, runtime_checkable
-from pkg.schema.models import (
-    LocalView, 
-    Intent, 
-    Action, 
-    StepResult, 
-    ActorStatus, 
-    Element
-)
+"""Public protocols shared by the engine and tools that inspect a match."""
 
-@runtime_checkable
-class IGrid(Protocol):
-    def is_walkable(self, pos: Tuple[int, int]) -> bool: ...
-    def in_bounds(self, pos: Tuple[int, int]) -> bool: ...
-    @property
-    def shape(self) -> Tuple[int, int]: ...
+from typing import Protocol, runtime_checkable
 
-@runtime_checkable
-class IActor(Protocol):
-    a_id: str
-    pos: Optional[Tuple[int, int]]
-    is_oni: bool
-    alive: bool
-    escaped: bool
+import numpy as np
 
-    def decide(self, view: LocalView) -> Intent: ...
-    def get_public_status(self) -> ActorStatus: ...
-    def commit_status(self, target_pos: Tuple[int, int], status_update: Dict[str, Any]) -> None: ...
-    def tick(self) -> None: ...
+from pkg.schema.models import Action, Element, IActor, IGrid, Intent, StepResult
+
+__all__ = ["IActor", "IGrid", "IResolver", "IState"]
+
 
 @runtime_checkable
 class IState(Protocol):
-    grid: IGrid
-    actor_data: Dict[str, IActor]
-    map_elements: Dict[Tuple[int, int], Element]
+    grid: np.ndarray
+    actor_data: dict[str, IActor]
+    grid_items: dict[tuple[int, int], Element]
     turn: int
     is_terminal: bool
-    termination_reason: Optional[str]
+    termination_reason: str
     exit_open: bool
-    exit_pos: Tuple[int, int]
+    exit_pos: tuple[int, int]
 
-    def apply(self, resolved_actions: Dict[str, Action]) -> 'IState': ...
-    def export_step_result(self, intents: Dict[str, Intent], resolved_actions: Dict[str, Action]) -> StepResult: ...
+    def apply(self, resolved_actions: dict[str, Action]) -> "IState": ...
+    def export_step_result(
+        self, intents: dict[str, Intent], resolved_actions: dict[str, Action]
+    ) -> StepResult: ...
+
 
 @runtime_checkable
 class IResolver(Protocol):
-    def resolve(self, intents: Dict[str, Intent], state: IState) -> Dict[str, Action]: ...
+    def resolve(self, intents: dict[str, Intent], state: IState) -> dict[str, Action]: ...

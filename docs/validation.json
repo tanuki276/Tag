@@ -1,0 +1,92 @@
+[
+  {
+    "mode": "tag",
+    "start_seed": 10000,
+    "matches": 200,
+    "balance": "balanced",
+    "wins": {
+      "runners": 102,
+      "hunters": 98
+    },
+    "mean_turns": 69.61,
+    "mean_captures": 4.3,
+    "events": {
+      "cover": 2805,
+      "tag": 861
+    }
+  },
+  {
+    "mode": "hide_and_seek",
+    "start_seed": 10000,
+    "matches": 200,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 105,
+      "runners": 95
+    },
+    "mean_turns": 49.74,
+    "mean_captures": 4.39,
+    "events": {
+      "found": 878
+    }
+  },
+  {
+    "mode": "escape",
+    "start_seed": 10000,
+    "matches": 200,
+    "balance": "balanced",
+    "wins": {
+      "hunters": 112,
+      "runners": 88
+    },
+    "mean_turns": 36.14,
+    "mean_captures": 2.69,
+    "events": {
+      "key": 1545,
+      "identified": 907,
+      "decoy": 568,
+      "cover": 1442,
+      "unlock": 191,
+      "escape": 460,
+      "negative_chain_reaction": 258,
+      "tag": 539,
+      "doll": 192,
+      "shield": 91,
+      "mp_potion": 21,
+      "asclepius": 7
+    }
+  },
+  {
+    "mode": "freeze_tag",
+    "start_seed": 10000,
+    "matches": 200,
+    "balance": "balanced",
+    "wins": {
+      "runners": 101,
+      "hunters": 99
+    },
+    "mean_turns": 49.93,
+    "mean_captures": 16.61,
+    "events": {
+      "cover": 1851,
+      "freeze": 3322,
+      "rescue": 2649
+    }
+  },
+  {
+    "mode": "infection",
+    "start_seed": 10000,
+    "matches": 200,
+    "balance": "balanced",
+    "wins": {
+      "runners": 93,
+      "hunters": 107
+    },
+    "mean_turns": 66.21,
+    "mean_captures": 5.01,
+    "events": {
+      "cover": 3564,
+      "convert": 1003
+    }
+  }
+]

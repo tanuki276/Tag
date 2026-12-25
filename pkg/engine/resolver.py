@@ -1,144 +1,149 @@
-import numpy as np
-from collections import defaultdict
-from pkg.schema.models import Intent, Priority, ActionType
-from pkg.engine.pathfinder import Pathfinder
+"""Resolve simultaneous movement one tile at a time, preserving each actual path."""
+
+from pkg.engine.pathfinder import manhattan
+from pkg.engine.playground import prepare_throw
+from pkg.schema.models import Action, ActionType
+
 
 class ActionResolver:
-    def __init__(self, config):
+    def __init__(self, config, learning=None):
         self.config = config
-        self.pathfinder = None
+        self.learning = learning or {}
 
     def resolve(self, intents, state):
-        if self.pathfinder is None:
-            self.pathfinder = Pathfinder(state.grid)
-        sorted_ids = sorted(
-            intents.keys(),
-            key=lambda x: (intents[x].priority, state.actor_data[x].is_oni),
-            reverse=True
-        )
-        status_updates = defaultdict(dict)
-        self._handle_ongoing_buffs(state, status_updates)
-        skill_executed = self._prepare_skills(intents, state, status_updates)
-        planned_paths = {}
-        final_positions = self._resolve_movement_collision(
-            sorted_ids, intents, state, status_updates, planned_paths
-        )
-        self._resolve_combat_refined(final_positions, state, planned_paths, status_updates)
-        self._resolve_items(final_positions, state, status_updates)
-        self._finalize_actions(state, status_updates, skill_executed)
-        return {
-            a_id: Intent(
-                target_pos=pos,
-                priority=intents[a_id].priority,
-                action_type=intents[a_id].action_type,
-                metadata=status_updates[a_id]
-            )
-            for a_id, pos in final_positions.items()
-        }
-
-    def _handle_ongoing_buffs(self, state, status_updates):
-        for a_id, actor in state.actor_data.items():
-            duration = getattr(actor, 'asclepius_duration', 0)
-            if duration > 0:
-                new_duration = duration - 1
-                status_updates[a_id]['asclepius_duration'] = new_duration
-                if new_duration == 0:
-                    status_updates[a_id]['stamina_rate'] = 1.0
-                    status_updates[a_id]['asclepius_active'] = False
-
-    def _resolve_movement_collision(self, sorted_ids, intents, state, status_updates, planned_paths):
-        final_positions = {}
-        occupied = {tuple(a.pos) for a in state.actor_data.values() if a.alive and not getattr(a, 'escaped', False)}
-        for a_id in sorted_ids:
-            actor = state.actor_data[a_id]
-            if not actor.alive or getattr(actor, 'escaped', False):
+        actors = {key: state.actor_data[key] for key in intents}
+        positions = {key: a.pos for key, a in actors.items()}
+        actions = {name: Action(target_pos=p, path=[p]) for name, p in positions.items()}
+        dash_cost = self.learning.get("runners", {}).get("dash_cost", 36)
+        paths = {}
+        for name, actor in actors.items():
+            intent = intents[name]
+            if intent.action_type == ActionType.SKILL:
+                if state.mode == "snowball":
+                    prepare_throw(actor, intent, actions[name], state)
+                else:
+                    self._skill(actor, intent, actions, state)
+            if actor.stun or actor.frozen or intent.action_type != ActionType.MOVE:
+                paths[name] = []
                 continue
-            current_pos = tuple(actor.pos)
-            if current_pos in occupied:
-                occupied.remove(current_pos)
-            target_pos = tuple(intents[a_id].target_pos)
-            speed = 2 if status_updates[a_id].get("asclepius_active") or getattr(actor, 'asclepius_active', False) else 1
-            if current_pos == target_pos:
-                path = [current_pos]
+            if state.mode == "last_tile":
+                cell = intent.target_pos
+                safe = (
+                    cell in state.nav.neighbors[actor.pos]
+                    and cell not in state.grid_items
+                    and cell not in positions.values()
+                )
+                paths[name] = [cell] if safe else []
+                continue
+            via = intent.metadata.get("via")
+            goal = intent.target_pos
+            if via in state.nav.neighbors[actor.pos] and goal in state.nav.neighbors[via]:
+                steps = [via, goal]
             else:
-                full_path = self.pathfinder._astar(current_pos, target_pos)
-                path = (full_path or [current_pos])[:speed + 1]
-            while len(path) > 1 and path[-1] in occupied:
-                path.pop()
-            final_pos = path[-1]
-            final_positions[a_id] = list(final_pos)
-            planned_paths[a_id] = path
-            occupied.add(final_pos)
-        return final_positions
+                steps = state.nav.get_path(actor.pos, goal)[1:3]
+            dash = (
+                intent.metadata.get("dash")
+                and not actor.cooldown
+                and (actor.is_oni or actor.stamina >= dash_cost)
+            )
+            paths[name] = steps[: 2 if dash else 1]
 
-    def _resolve_combat_refined(self, final_positions, state, planned_paths, status_updates):
-        onis = [a_id for a_id, a in state.actor_data.items() if a.is_oni]
-        humans = [a_id for a_id, a in state.actor_data.items() if not a.is_oni and a.alive]
-        for h_id in humans:
-            h_actor = state.actor_data[h_id]
-            if getattr(h_actor, 'invincible', False) or status_updates[h_id].get('alive') is False:
-                continue
-            h_path = [tuple(p) for p in planned_paths.get(h_id, [])]
-            for o_id in onis:
-                o_path = [tuple(p) for p in planned_paths.get(o_id, [])]
-                if not h_path or not o_path: continue
-                collision = False
-                if h_path[-1] == o_path[-1]:
-                    if self.pathfinder.has_los(h_path[0], o_path[0]):
-                        collision = True
-                elif len(set(h_path) & set(o_path)) > 1:
-                    if any(self.pathfinder.has_los(h_p, o_p) for h_p, o_p in zip(h_path, o_path)):
-                        collision = True
-                if collision:
-                    if getattr(h_actor, 'has_doll', False):
-                        status_updates[h_id]['has_doll'] = False
-                        final_positions[h_id] = list(h_path[0])
-                    else:
-                        status_updates[h_id]['alive'] = False
-                        final_positions[h_id] = list(h_path[0])
+        # Rotate equal-priority ties. A column of players can advance into vacated
+        # cells together. A blocked chain must stop all the way back to its tail.
+        names = list(intents)
+        shift = state.turn % len(names) if names else 0
+        order = sorted(names[shift:] + names[:shift], key=lambda k: -intents[k].priority)
+        for tick in range(2):
+            moves = {}
+            claimed = set()
+            for name in order:
+                if tick >= len(paths[name]) or len(actions[name].path) != tick + 1:
+                    continue
+                cell = paths[name][tick]
+                if cell not in claimed:
+                    moves[name] = cell
+                    claimed.add(cell)
+            occupied = {p: name for name, p in positions.items()}
+            while True:
+                blocked = [
+                    name for name, p in moves.items() if p in occupied and occupied[p] not in moves
+                ]
+                if not blocked:
                     break
+                for name in blocked:
+                    del moves[name]
+            if tick == 0 and state.mode != "last_tile":
+                # A failed request for the same occupied cell should not pin a queue.
+                for name in order:
+                    if name in moves or not paths[name] or actors[name].blocked_turns < 2:
+                        continue
+                    free = [
+                        p
+                        for p in state.nav.neighbors[positions[name]]
+                        if p not in occupied and p not in claimed
+                    ]
+                    if free:
+                        cell = min(free, key=state.nav.distances(paths[name][-1]).get)
+                        moves[name] = cell
+                        claimed.add(cell)
+                        paths[name] = [cell]
+            for name, p in moves.items():
+                positions[name] = p
+                actions[name].path.append(p)
+                actions[name].target_pos = p
 
-    def _prepare_skills(self, intents, state, status_updates):
-        executed = set()
-        for a_id, intent in intents.items():
-            meta = getattr(intent, 'metadata', {})
-            if getattr(intent, 'action_type', None) == ActionType.SKILL and meta.get('skill_name') == "ASCLEPIUS":
-                actor = state.actor_data[a_id]
-                if getattr(actor, 'mp_charge', 0) >= 1000:
-                    executed.add(a_id)
-                    for t_id, t_actor in state.actor_data.items():
-                        if not t_actor.is_oni and self.pathfinder.has_los(actor.pos, t_actor.pos):
-                            if self._l1_dist(actor.pos, t_actor.pos) <= 10:
-                                status_updates[t_id].update({
-                                    "asclepius_active": True,
-                                    "asclepius_duration": 5,
-                                    "stamina_rate": 0.3
-                                })
-        return executed
+        for name, actor in actors.items():
+            action = actions[name]
+            updates = action.status_update
+            distance = len(action.path) - 1
+            updates["blocked_turns"] = (
+                actor.blocked_turns + 1 if not distance and paths[name] else 0
+            )
+            if actor.is_oni and distance == 2:
+                updates["cooldown"] = self.learning.get("hunters", {}).get("dash_cooldown", 6)
+            elif not actor.is_oni:
+                if distance == 2:
+                    updates["cooldown"] = 2
+                    cost = dash_cost // 2 if actor.boost else dash_cost
+                    updates["stamina"] = max(0, actor.stamina - cost)
+                else:
+                    recover = self.learning.get("runners", {}).get("recovery", 4)
+                    updates["stamina"] = min(
+                        100, actor.stamina + recover * (2 if not distance else 1)
+                    )
+        return actions
 
-    def _finalize_actions(self, state, status_updates, skill_executed):
-        for a_id in skill_executed:
-            if status_updates[a_id].get('alive', state.actor_data[a_id].alive):
-                current_mp = state.actor_data[a_id].mp_charge
-                status_updates[a_id]['mp_charge'] = current_mp - 1000
-
-    def _resolve_items(self, final_positions, state, status_updates):
-        taken_items = set()
-        for a_id, pos in final_positions.items():
-            if status_updates[a_id].get('alive') is False: continue
-            pos_tuple = tuple(pos)
-            if pos_tuple in taken_items: continue
-            item = state.grid_items.get(pos_tuple)
-            if item:
-                if item.type == "DOLL":
-                    status_updates[a_id]['has_doll'] = True
-                    status_updates.setdefault('removed_items', []).append(pos_tuple)
-                    taken_items.add(pos_tuple)
-                elif item.type == "MP_POTION":
-                    actor = state.actor_data[a_id]
-                    status_updates[a_id]['mp_charge'] = min(actor.mp_charge + 500, 1000)
-                    status_updates.setdefault('removed_items', []).append(pos_tuple)
-                    taken_items.add(pos_tuple)
-
-    def _l1_dist(self, p1, p2):
-        return abs(p1[0] - p2[0]) + abs(p1[1] - p2[1])
+    @staticmethod
+    def _skill(actor, intent, actions, state):
+        if actor.job != "ORACLE" or actor.mp_charge < 350 or actor.stun or actor.frozen:
+            return
+        skill = intent.metadata.get("skill_name")
+        target = state.actor_data.get(intent.metadata.get("target_id"))
+        if skill == "asclepius":
+            for key, action in actions.items():
+                ally = state.actor_data[key]
+                if (
+                    not ally.is_oni
+                    and manhattan(actor.pos, ally.pos) <= actor.vision_range
+                    and state.nav.has_los(actor.pos, ally.pos)
+                ):
+                    action.status_update["boost"] = 6
+        elif (
+            skill == "negative_chain_reaction"
+            and target
+            and target.active
+            and target.is_oni
+            and manhattan(actor.pos, target.pos) <= actor.vision_range
+            and state.nav.has_los(actor.pos, target.pos)
+        ):
+            for key, action in actions.items():
+                other = state.actor_data[key]
+                if (
+                    other.is_oni
+                    and manhattan(target.pos, other.pos) <= 3
+                    and state.nav.has_los(target.pos, other.pos)
+                ):
+                    action.status_update["slow_duration"] = 5 if target is other else 2
+        else:
+            return
+        actions[actor.a_id].status_update.update(mp_charge=actor.mp_charge - 350, _skill=skill)

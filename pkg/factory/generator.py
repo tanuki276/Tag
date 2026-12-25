@@ -1,229 +1,229 @@
-import sys
-import yaml
-import os
-from pathlib import Path
+"""Seeded, connected game boards. Only escape mode spawns the original key items."""
+
+from random import Random
+
 import numpy as np
-import random
-import heapq
-import copy
-from enum import Enum, IntEnum
-from pydantic import BaseModel, Field
-from typing import Dict, List, Any, Optional, Tuple, Protocol, runtime_checkable
-from collections import defaultdict
 
-class ActionType(str, Enum):
-    MOVE = "MOVE"
-    SKILL = "SKILL"
-    WAIT = "WAIT"
-    INTERACT = "INTERACT"
+from pkg.engine.modes import MODES, TEAM_MODES, TEAMS
+from pkg.engine.pathfinder import DIRECTIONS, Pathfinder, add
+from pkg.engine.state import WorldState
+from pkg.entities.humans.human_base import Human
+from pkg.entities.humans.oracle import Oracle
+from pkg.entities.onis.oni_base import Oni
+from pkg.schema.models import Element
 
-class Priority(IntEnum):
-    SYSTEM = 100
-    SKILL_HIGH = 80
-    SKILL_MID = 50
-    MOVE_DEFAULT = 30
-    WAIT = 0
-
-class ActorStatus(BaseModel):
-    a_id: str
-    pos: Optional[Tuple[int, int]]
-    is_oni: bool
-    alive: bool
-    escaped: bool
-
-class Element(BaseModel):
-    pos: Tuple[int, int]
-    kind: str
-    properties: Dict[str, Any] = Field(default_factory=dict)
-
-class Memory(BaseModel):
-    short_term: Dict[str, Any] = Field(default_factory=dict)
-    long_term: Dict[str, Any] = Field(default_factory=dict)
-    predictions: Dict[str, Tuple[int, int]] = Field(default_factory=dict)
-
-class LocalView(BaseModel):
-    pos: Tuple[int, int]
-    actors: List[ActorStatus] = Field(default_factory=list)
-    elements: List[Element] = Field(default_factory=list)
-    memory: Memory = Field(default_factory=Memory)
-
-class Intent(BaseModel):
-    target_pos: Tuple[int, int]
-    priority: int = Priority.MOVE_DEFAULT
-    action_type: ActionType = ActionType.MOVE
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-
-class Action(BaseModel):
-    target_pos: Optional[Tuple[int, int]]
-    status_update: Dict[str, Any] = Field(default_factory=dict)
-
-@runtime_checkable
-class IGrid(Protocol):
-    def is_walkable(self, pos: Tuple[int, int]) -> bool: ...
-    def in_bounds(self, pos: Tuple[int, int]) -> bool: ...
-    @property
-    def shape(self) -> Tuple[int, int]: ...
-
-@runtime_checkable
-class IActor(Protocol):
-    a_id: str
-    pos: Optional[Tuple[int, int]]
-    is_oni: bool
-    alive: bool
-    escaped: bool
-    def decide(self, view: LocalView) -> Intent: ...
-    def get_public_status(self) -> ActorStatus: ...
-    def commit_status(self, target_pos: Optional[Tuple[int, int]], status_update: Dict[str, Any]) -> None: ...
-    def tick(self) -> None: ...
-    def clone(self) -> 'IActor': ...
-
-class Pathfinder:
-    def __init__(self, grid: IGrid):
-        self.grid = grid
-
-    def _dist(self, a: Tuple[int, int], b: Tuple[int, int]) -> float:
-        dx, dy = abs(a[0]-b[0]), abs(a[1]-b[1])
-        return dx + dy + (1.414-2.0)*min(dx, dy)
-
-    def find_path(self, start: Tuple[int, int], goal: Tuple[int, int]) -> List[Tuple[int, int]]:
-        if not self.grid.in_bounds(goal) or not self.grid.is_walkable(goal):
-            return [start]
-        oheap = [(0, start)]
-        came_from, g_score = {}, {start: 0}
-        close_set = set()
-        while oheap:
-            _, curr = heapq.heappop(oheap)
-            if curr == goal:
-                path = []
-                while curr in came_from:
-                    path.append(curr)
-                    curr = came_from[curr]
-                return [start]+path[::-1]
-            close_set.add(curr)
-            for di,dj in [(0,1),(0,-1),(1,0),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)]:
-                ni,nj=curr[0]+di,curr[1]+dj
-                neighbor=(ni,nj)
-                if not self.grid.in_bounds(neighbor) or not self.grid.is_walkable(neighbor) or neighbor in close_set:
-                    continue
-                if di!=0 and dj!=0:
-                    if not self.grid.is_walkable((curr[0]+di,curr[1])) or not self.grid.is_walkable((curr[0],curr[1]+dj)):
-                        continue
-                tg=g_score[curr]+(1.414 if di!=0 and dj!=0 else 1.0)
-                if tg<g_score.get(neighbor,float('inf')):
-                    came_from[neighbor],g_score[neighbor]=curr,tg
-                    heapq.heappush(oheap,(tg+self._dist(neighbor,goal),neighbor))
-        return [start]
-
-class CombatResolver:
-    @staticmethod
-    def resolve(final_pos: Dict[str, Tuple[int,int]], actors: Dict[str, IActor]) -> Dict[str, Dict[str, Any]]:
-        updates=defaultdict(dict)
-        onis=[a_id for a_id,a in actors.items() if a.is_oni]
-        humans=[a_id for a_id,a in actors.items() if not a.is_oni and a.alive]
-        for o_id in onis:
-            for h_id in humans:
-                if final_pos.get(o_id)==final_pos.get(h_id):
-                    updates[h_id]['alive']=False
-        return updates
-
-class ActionResolver:
-    def resolve(self,intents: Dict[str, Intent], state: 'WorldState') -> Dict[str, Action]:
-        pf=Pathfinder(state.grid)
-        sorted_ids=sorted(intents.keys(),key=lambda x:(intents[x].priority,state.actor_data[x].is_oni),reverse=True)
-        final_pos,reserved={},set()
-        for a_id in sorted_ids:
-            actor=state.actor_data[a_id]
-            if not actor.pos: continue
-            path=pf.find_path(actor.pos,intents[a_id].target_pos)[:2]
-            step=path[-1] if len(path)>1 and path[-1] not in reserved else actor.pos
-            final_pos[a_id]=step
-            reserved.add(step)
-        combat_updates=CombatResolver.resolve(final_pos,state.actor_data)
-        return {a_id: Action(target_pos=final_pos.get(a_id),status_update=combat_updates[a_id]) for a_id in intents}
-
-class WorldRule:
-    @staticmethod
-    def check_termination(state: 'WorldState') -> Tuple[bool, Optional[str]]:
-        humans=[h for h in state.actor_data.values() if not h.is_oni]
-        alive_humans=[h for h in humans if h.alive and not h.escaped]
-        if not alive_humans:
-            esc=len([h for h in humans if h.escaped])
-            return True,("PERFECT" if esc==len(humans) else "PARTIAL" if esc>0 else "ANNIHILATED")
-        if state.turn>=state.max_turns:
-            return True,"TIMEOUT"
-        return False,None
-
-class WorldState:
-    def __init__(self, grid: IGrid, actors: Dict[str, IActor], elements: Dict[Tuple[int,int],Element], exit_pos: Tuple[int,int], max_turns:int, turn:int=0, exit_open:bool=False):
-        self.grid,self.actor_data,self.map_elements=grid,actors,elements
-        self.exit_pos,self.max_turns,self.turn,self.exit_open=exit_pos,max_turns,turn,exit_open
-
-    def apply(self,actions: Dict[str,Action]) -> 'WorldState':
-        new_actors={a_id:a.clone() for a_id,a in self.actor_data.items()}
-        for a_id,actor in new_actors.items():
-            if a_id in actions:
-                actor.commit_status(actions[a_id].target_pos,actions[a_id].status_update)
-            actor.tick()
-        for a in new_actors.values():
-            if not a.is_oni and a.alive and a.pos==self.exit_pos and self.exit_open:
-                a.commit_status(None,{"escaped":True})
-        new_state=WorldState(self.grid,new_actors,self.map_elements,self.exit_pos,self.max_turns,self.turn+1,self.exit_open)
-        is_term,reason=WorldRule.check_termination(new_state)
-        new_state.is_terminal,new_state.termination_reason=is_term,reason
-        return new_state
 
 class WorldGenerator:
-    def __init__(self, seed=None):
-        self.seed=seed
-        if seed is not None:
-            random.seed(seed)
+    def __init__(self, seed=None, generation_cfg=None):
+        self.seed = seed
+        self.generation_cfg = generation_cfg or {}
+
     def build_initial_state(self, config):
-        from pkg.engine.grid import Grid
-        from pkg.engine.actor import Actor
-        grid=Grid(config["world"]["width"],config["world"]["height"])
-        actors={}
-        for a_cfg in config["actors"]:
-            actors[a_cfg["id"]]=Actor(**a_cfg)
-        elements={}
-        exit_pos=tuple(config["world"]["exit_pos"])
-        max_turns=config["world"]["max_turns"]
-        return WorldState(grid,actors,elements,exit_pos,max_turns)
+        world = config["world"]
+        size = int(world["grid_size"])
+        mode = world.get("mode", "escape")
+        if mode not in MODES:
+            raise ValueError(f"Unknown game mode: {mode}")
+        if size < 9 or size % 2 == 0:
+            raise ValueError("grid_size must be odd and at least 9")
+        seed = self.seed if self.seed is not None else world.get("seed")
+        self.rng = Random(seed)
+        grid = (
+            self._maze(size) if mode == "maze" else self._arena(size, world["wall_density"], mode)
+        )
+        nav = Pathfinder(grid)
+        cells = list(nav.cells)
+        self.rng.shuffle(cells)
+        runners = int(config["entities"]["human"]["count"])
+        hunters = int(config["entities"]["oni"]["count"]) if MODES[mode].hunters else 0
+        if runners < 1 or hunters < 0 or runners + hunters >= len(cells):
+            raise ValueError("Invalid player count for this board")
+        if mode in TEAM_MODES and runners % 2:
+            raise ValueError("Team modes require equal rosters")
+        bases = {TEAMS[0]: (size // 2, 2), TEAMS[1]: (size // 2, size - 3)}
+        exit_pos = cells.pop()
+        if mode in TEAM_MODES:
+            cells.append(exit_pos)
+            left = sorted(
+                (p for p in cells if p[1] < size // 2 and p != bases[TEAMS[0]]),
+                key=nav.distances(bases[TEAMS[0]]).get,
+            )
+            if len(left) < runners // 2:
+                raise ValueError("Not enough mirrored starting positions")
+            starts = [q for y, x in left[: runners // 2] for q in ((y, x), (y, size - 1 - x))]
+        elif mode == "red_light":
+            if hunters != 1 or runners > size - 2:
+                raise ValueError("Red light needs one watcher and a free starting row")
+            starts = [
+                (size - 2, 1 + ((size - 2) * (2 * i + 1)) // (2 * runners)) for i in range(runners)
+            ]
+            self.rng.shuffle(starts)
+        elif mode == "maze":
+            # Choose separated starts with a comparable route length, then shuffle lane order.
+            exit_pos = max(nav.cells, key=nav.distances(exit_pos).get)
+            distance = nav.distances(exit_pos)
+            band = max(distance.values()) * 0.78
+            cells = [p for p in nav.cells if p != exit_pos]
+            self.rng.shuffle(cells)
+            candidates = sorted(cells, key=lambda p: abs(distance[p] - band))
+            starts = self._spread(candidates[: max(16, runners * 3)], runners, nav)
+            self.rng.shuffle(starts)
+        elif mode == "treasure":
+            # Leave collecting space on every side and randomize the first anchor.
+            inner = [p for p in cells if min(*p, size - 1 - p[0], size - 1 - p[1]) >= 2]
+            starts = self._spread(inner if len(inner) >= runners else cells, runners, nav)
+            self.rng.shuffle(starts)
+        else:
+            starts = self._spread(cells, runners, nav)
+            if mode == "last_tile":
+                self.rng.shuffle(starts)
+        available = [p for p in cells if p not in starts]
+        min_dist = self.generation_cfg.get("spawn_logic", {}).get("min_dist_human_to_oni", 6)
+        if mode == "red_light":
+            seeker_cells = [(1, size // 2)]
+        elif hunters:
+            distances = [nav.distances(p) for p in starts]
+            far = sorted(available, key=lambda p: min(d[p] for d in distances), reverse=True)
+            candidates = [p for p in far if min(d[p] for d in distances) >= min_dist]
+            if len(candidates) < hunters:
+                candidates = far[:hunters]
+            self.rng.shuffle(candidates)
+            seeker_cells = self._spread(candidates, hunters, nav)
+            available = [p for p in available if p not in seeker_cells]
+        else:
+            seeker_cells = []
 
-def load_config(config_path: str) -> dict:
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        actors = {}
+        oracle_count = config["entities"]["human"].get("oracle_count", 0) if mode == "escape" else 0
+        for idx, pos in enumerate(starts):
+            oracle = idx >= runners - oracle_count
+            name = f"ORACLE{idx - (runners - oracle_count):02d}" if oracle else f"H{idx:02d}"
+            actor = (Oracle if oracle else Human)(name, pos, config)
+            if mode in TEAM_MODES:
+                actor.team = TEAMS[idx % 2]
+                actor.role = (
+                    "GUARD" if mode == "capture_the_flag" and idx < 2 and runners >= 4 else "SCOUT"
+                )
+                actor.lane_side = 1 if (idx // 2) % 2 else -1
+            actors[name] = actor
 
-def main():
-    try:
-        config=load_config("config/settings/global_constants.yaml")
-        learning_cfg=load_config("config/settings/learning.yaml")
-    except FileNotFoundError:
-        sys.exit(1)
-    from pkg.utils.logger import GameLogger
-    from pkg.utils.visualizer import MapVisualizer
-    from pkg.engine.core import SimulationCore
-    from pkg.analysis.evaluator import SimulationEvaluator
-    logger=GameLogger(level="INFO")
-    grid_size=(config["world"]["width"],config["world"]["height"])
-    viz=MapVisualizer(size=grid_size)
-    generator=WorldGenerator(seed=config.get("seed"))
-    world_state=generator.build_initial_state(config)
-    core=SimulationCore(state=world_state,config=config,learning_cfg=learning_cfg)
-    evaluator=SimulationEvaluator()
-    viz.save_frame(0,core.get_snapshot())
-    try:
-        for turn in range(1,config["world"]["max_turns"]+1):
-            step_result=core.step()
-            evaluator.record_step(step_result)
-            logger.log_turn(turn,step_result)
-            viz.save_frame(turn,step_result.snapshot)
-            if step_result.is_terminal:
+        roles = ("CHASER", "BLOCKER", "AMBUSHER")
+        for idx, pos in enumerate(seeker_cells):
+            name = f"O{idx:02d}"
+            actors[name] = Oni(name, pos, config, role=roles[idx % len(roles)])
+        for actor in actors.values():
+            actor.rng = Random(f"{seed}/{actor.a_id}")
+
+        items = {}
+        if mode in ("escape", "maze"):
+            items[exit_pos] = Element(pos=exit_pos, kind="EXIT")
+        if mode == "escape":
+            self._escape_items(items, available, config)
+        if mode == "treasure":
+            count = config["items"]["stars_spawned"]
+            if not 0 < count <= len(available):
+                raise ValueError("Invalid star count for this board")
+            for p in available[:count]:
+                items[p] = Element(pos=p, kind="STAR")
+        return WorldState(grid, actors, items, config, exit_pos, nav=nav, bases=bases)
+
+    def _spread(self, available, count, nav):
+        """Farthest-point placement avoids overlapping or adjacent starting groups."""
+        if count > len(available):
+            raise ValueError("Not enough free starting positions")
+        selected = [available[0]]
+        while len(selected) < count:
+            fields = [nav.distances(p) for p in selected]
+            selected.append(max(available, key=lambda p: min(d[p] for d in fields)))
+        return selected
+
+    def _arena(self, size, density, mode):
+        mirror = mode in TEAM_MODES
+        if not 0 <= density < 0.6:
+            raise ValueError("wall_density must be in [0, 0.6)")
+        grid = np.zeros((size, size), dtype=np.int8)
+        grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 1
+        mid = size // 2
+        reserved = set()
+        if mode == "red_light":
+            reserved.update((row, x) for row in (1, 2, size - 2) for x in range(size))
+            density *= 0.75
+        if mode == "last_tile":
+            density *= 0.53
+        if mirror:
+            reserved.update((r, mid) for r in range(size))
+            for x in (2, size - 3):
+                reserved.update((mid + dy, x + dx) for dy, dx in (*DIRECTIONS, (0, 0)))
+            if mode == "capture_the_flag":
+                # Keep the two bases connected by two independent flanking routes.
+                # The centre may still be a shortcut or a choke point.
+                for x in (2, size - 3):
+                    reserved.update((y, x) for y in range(mid - 3, mid + 4))
+                for y in (mid - 3, mid + 3):
+                    reserved.update((y, x) for x in range(2, size - 2))
+                density *= 0.8
+        budget = round((size - 2) ** 2 * density)
+        # Grow short screens and L shapes, keeping a central lane and spawn areas clear.
+        for _ in range(size * size):
+            if budget <= 0:
                 break
-    except Exception as e:
-        logger.error(f"Engine Crash: {str(e)}")
-        raise
-    report=evaluator.generate_final_report()
-    logger.print_report(report)
+            y = self.rng.randrange(2, size - 2)
+            x = self.rng.randrange(2, mid if mirror else size - 2)
+            dy, dx = self.rng.choice(DIRECTIONS)
+            shape = {(y, x), (y + dy, x + dx)}
+            if self.rng.random() < 0.6:
+                shape.add((y + dx, x - dy))
+            if mirror:
+                shape |= {(r, size - 1 - c) for r, c in shape}
+            if any(grid[p] or p in reserved for p in shape):
+                continue
+            for p in shape:
+                grid[p] = 1
+            nav = Pathfinder(grid)
+            if len(nav.distances(nav.cells[0])) != len(nav.cells):
+                for p in shape:
+                    grid[p] = 0
+                continue
+            budget -= len(shape)
+        return grid
 
-if __name__=="__main__":
-    main()
+    def _maze(self, size):
+        """Randomized depth-first carving with a handful of extra loops for overtaking."""
+        grid = np.ones((size, size), dtype=np.int8)
+        grid[1, 1] = 0
+        stack = [(1, 1)]
+        while stack:
+            pos = stack[-1]
+            choices = []
+            for direction in DIRECTIONS:
+                between = add(pos, direction)
+                nxt = add(between, direction)
+                if 0 < nxt[0] < size - 1 and 0 < nxt[1] < size - 1 and grid[nxt]:
+                    choices.append((between, nxt))
+            if choices:
+                between, nxt = self.rng.choice(choices)
+                grid[between] = grid[nxt] = 0
+                stack.append(nxt)
+            else:
+                stack.pop()
+        chance = self.generation_cfg.get("map_generation", {}).get("maze_shortcuts", 0.045)
+        for y in range(1, size - 1):
+            for x in range(1, size - 1):
+                if grid[y, x] and (y + x) % 2 and self.rng.random() < chance:
+                    grid[y, x] = 0
+        return grid
+
+    def _escape_items(self, items, available, config):
+        rules = config["game_rules"]
+        total = rules["total_keys_spawned"]
+        needed = rules["num_keys_needed"]
+        if not 0 <= needed <= total <= len(available):
+            raise ValueError("Not enough keys or available cells to open the exit")
+        real = max(needed, round(total * (1 - rules["fake_key_ratio"])))
+        for i in range(total):
+            p = available.pop()
+            items[p] = Element(pos=p, kind="KEY", properties={"real": i < real})
+        for kind, option in (("DOLL", "dolls_spawned"), ("MP_POTION", "mp_potions_spawned")):
+            for _ in range(min(len(available), config.get("items", {}).get(option, 0))):
+                p = available.pop()
+                items[p] = Element(pos=p, kind=kind)

@@ -1,93 +1,187 @@
-import numpy as np
+"""Mutable state for one match. Snapshots and events are value objects."""
+
+from pkg.engine import playground, rules
+from pkg.engine.modes import TEAM_MODES, TEAMS
+from pkg.engine.pathfinder import Pathfinder
+from pkg.schema.models import Event, StepResult
+
 
 class WorldState:
-    def __init__(self, grid, actor_data, map_elements, config):
+    def __init__(self, grid, actor_data, map_elements, config, exit_pos, *, nav=None, bases=None):
         self.grid = grid
+        self.nav = nav or Pathfinder(grid)
         self.actor_data = actor_data
-        self.grid_items = map_elements.get("items", {})
+        self.starts = {key: a.pos for key, a in actor_data.items()}
+        self.grid_items = dict(map_elements)
         self.config = config
+        self.mode = config["world"].get("mode", "escape")
+        self.max_turns = config["world"]["max_turns"]
         self.turn = 0
         self.is_terminal = False
         self.termination_reason = ""
-        self.exit_open = False
-        self.exit_pos = tuple(config["world"]["exit_pos"])
+        self.winner = ""
+        self.exit_open = self.mode == "maze"
+        self.exit_pos = tuple(map(int, exit_pos))
+        self.events = []
+        self.bases = bases or {}
+        self.flags = dict.fromkeys(TEAMS)
+        self.scores = dict.fromkeys(TEAMS, 0) if self.mode in TEAM_MODES else {}
+        self.territory = {}
+        if self.mode == "territory":
+            self.territory.update({a.pos: a.team for a in actor_data.values()})
+            self.scores = {t: list(self.territory.values()).count(t) for t in TEAMS}
+
+    @property
+    def hiding(self):
+        return self.mode == "hide_and_seek" and self.turn < self.config["game_rules"]["hide_turns"]
+
+    @property
+    def runners(self):
+        return [a for a in self.actor_data.values() if not a.is_oni]
+
+    def emit(self, kind, actor, target=None, pos=None):
+        self.events.append(
+            Event(
+                kind=kind,
+                actor=actor.a_id,
+                pos=pos or actor.pos,
+                target=target.a_id if target is not None else None,
+            )
+        )
+
+    def finish(self, winner, reason):
+        self.winner = winner
+        self.termination_reason = reason
+        self.is_terminal = True
 
     def apply(self, resolved_actions):
+        was_hiding = self.hiding
         self.turn += 1
+        self.events = []
         for a_id, actor in self.actor_data.items():
             action = resolved_actions.get(a_id)
+            if not actor.active:
+                continue
+            before = getattr(actor, "keys_identified", 0)
+            pending = len(getattr(actor, "pending_keys", []))
+            actor.tick()
+            if before < getattr(actor, "keys_identified", 0):
+                self.emit("identified", actor)
+            elif pending > len(getattr(actor, "pending_keys", [])):
+                self.emit("decoy", actor)
             if action:
                 actor.commit_status(action.target_pos, action.status_update)
-            actor.tick()
-        self._check_exit_condition()
-        self._check_termination()
+                if "_skill" in action.status_update:
+                    self.emit(action.status_update["_skill"], actor)
+
+        if self.mode == "snowball":
+            playground.snowball(self, resolved_actions)
+        elif self.mode == "last_tile":
+            playground.last_tile(self, resolved_actions)
+        elif self.mode == "red_light":
+            playground.red_light(self, resolved_actions)
+        elif self.mode in TEAM_MODES:
+            rules.play_teams(self, resolved_actions)
+        elif self.mode == "maze":
+            for actor in self.runners:
+                if actor.pos == self.exit_pos:
+                    actor.escaped = True
+                    self.emit("finish", actor)
+                    self.finish(actor.a_id, "MAZE_FINISHED")
+                    break
+        elif self.mode == "treasure":
+            rules.collect_stars(self)
+        else:
+            if not was_hiding:
+                rules.play_tag(self, resolved_actions)
+            if self.mode == "escape":
+                rules.pick_up_items(self)
+                self._check_exit_condition()
+            self._check_termination()
+
+        if not self.is_terminal and self.turn >= self.max_turns:
+            rules.time_up(self)
         return self
 
-    def get_local_view(self, a_id, pathfinder):
-        actor = self.actor_data[a_id]
-        # 占い師(Oracle)なら視界を広げる、またはLoSを一部無視する
-        is_oracle = getattr(actor, 'job', '') == 'ORACLE'
-        vision_range = self.config["entities"].get("oracle_vision", 15) if is_oracle else 8 
-
-        visible_actors = []
-        for other_id, other_a in self.actor_data.items():
-            if a_id == other_id or not other_a.alive or other_a.escaped:
-                continue
-            
-            dist = pathfinder._dist(actor.pos, other_a.pos)
-            if dist <= vision_range:
-                # LoS判定: 占い師は壁越しでも「位置のみ」把握できる設定
-                if is_oracle or pathfinder.has_los(actor.pos, other_a.pos):
-                    visible_actors.append(other_a.get_status())
-        
-        visible_items = {
-            pos: item for pos, item in self.grid_items.items()
-            if pathfinder._dist(actor.pos, pos) <= vision_range and pathfinder.has_los(actor.pos, pos)
-        }
-
-        return {
-            "pos": actor.pos,
-            "actors": visible_actors,
-            "items": visible_items,
-            "exit_pos": self.exit_pos if self.exit_open else None,
-            "grid_snippet": self.grid # 本来は周囲のみ切り出すべきだが現状維持
-        }
-
     def _check_exit_condition(self):
-        if not self.exit_open:
+        if not self.config["game_rules"].get("escape_enabled", True):
+            self.exit_open = False
             return
-        for a_id, actor in self.actor_data.items():
-            if not actor.is_oni and actor.alive and not actor.escaped:
-                if tuple(actor.pos) == self.exit_pos:
-                    actor.escaped = True
+        required = self.config["game_rules"]["num_keys_needed"]
+        if not self.exit_open and sum(h.keys_identified for h in self.runners) >= required:
+            self.exit_open = True
+            self.emit("unlock", self.runners[0], pos=self.exit_pos)
+        for actor in self.runners:
+            if self.exit_open and actor.active and actor.pos == self.exit_pos:
+                actor.escaped = True
+                self.emit("escape", actor)
+
+    def escape_winner(self):
+        return (
+            "runners" if sum(h.escaped for h in self.runners) * 2 > len(self.runners) else "hunters"
+        )
 
     def _check_termination(self):
-        humans = [a for a in self.actor_data.values() if not a.is_oni]
-        total_humans = len(humans)
-        alive_not_escaped = [h for h in humans if h.alive and not h.escaped]
-        escaped_humans = [h for h in humans if h.escaped]
-
-        if not alive_not_escaped:
-            self.is_terminal = True
-            e_count = len(escaped_humans)
-            if e_count == total_humans:
-                self.termination_reason = "PERFECT_ESCAPE"
-            elif e_count > 0:
-                self.termination_reason = "PARTIAL_ESCAPE_AND_DEATH"
-            else:
-                self.termination_reason = "TOTAL_ANNIHILATION"
+        if any(h.active and not h.frozen for h in self.runners):
             return
+        escaped = sum(h.escaped for h in self.runners)
+        if self.mode == "escape" and escaped:
+            self.finish(
+                self.escape_winner(),
+                "PERFECT_ESCAPE" if escaped == len(self.runners) else "PARTIAL_ESCAPE",
+            )
+        else:
+            reason = {
+                "infection": "ALL_CONVERTED",
+                "freeze_tag": "ALL_FROZEN",
+                "hide_and_seek": "ALL_FOUND",
+            }.get(self.mode, "ALL_TAGGED")
+            self.finish("hunters", reason)
 
-        if self.turn >= self.config["world"]["max_turns"]:
-            self.is_terminal = True
-            self.termination_reason = "MAX_TURNS_REACHED"
+    def get_snapshot(self):
+        snapshot = {}
+        for name, actor in self.actor_data.items():
+            data = actor.get_status()
+            data["alarm"] = round(actor.brain.alarm, 4)
+            for attr in (
+                "has_doll",
+                "keys_identified",
+                "mp_charge",
+                "boost",
+                "slow_duration",
+                "blocked_turns",
+                "stun",
+                "cooldown",
+            ):
+                if hasattr(actor, attr):
+                    data[attr] = getattr(actor, attr)
+            snapshot[name] = data
+        return snapshot
+
+    def export_step_result(self, intents, resolved_actions):
+        return StepResult(
+            turn=self.turn,
+            intents=intents,
+            actions=resolved_actions,
+            snapshot=self.get_snapshot(),
+            is_terminal=self.is_terminal,
+            termination_reason=self.termination_reason,
+            winner=self.winner,
+            scores=self.scores.copy(),
+            events=self.events.copy(),
+        )
 
     def get_summary(self):
         return {
             "turn": self.turn,
-            "alive_in_field": len([a for a in self.actor_data.values() if a.alive and not a.escaped]),
-            "escaped": len([a for a in self.actor_data.values() if a.escaped]),
-            "dead": len([a for a in self.actor_data.values() if not a.is_oni and not a.alive]),
+            "mode": self.mode,
+            "alive_in_field": sum(h.active and not h.frozen for h in self.runners),
+            "escaped": sum(h.escaped for h in self.runners),
+            "captured": sum(not h.alive for h in self.runners),
+            "exit_open": self.exit_open,
+            "identified_keys": sum(h.keys_identified for h in self.runners),
             "terminal": self.is_terminal,
-            "reason": self.termination_reason
+            "reason": self.termination_reason,
+            "winner": self.winner,
+            "scores": self.scores.copy(),
         }
